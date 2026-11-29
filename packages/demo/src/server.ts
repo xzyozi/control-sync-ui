@@ -116,14 +116,38 @@ function writeText(
 function parseQuery(rawUrl: string): {
   readonly pathname: string;
   readonly query: URLSearchParams;
+  readonly queryMap: ReadonlyMap<string, string>;
 } {
   const qIndex = rawUrl.indexOf("?");
   if (qIndex === -1) {
-    return { pathname: rawUrl, query: new URLSearchParams() };
+    return {
+      pathname: rawUrl,
+      query: new URLSearchParams(),
+      queryMap: new Map(),
+    };
+  }
+  const rawQuery = rawUrl.slice(qIndex + 1);
+  const queryMap = new Map<string, string>();
+  for (const part of rawQuery.split("&")) {
+    if (part.length === 0) {
+      continue;
+    }
+    const eq = part.indexOf("=");
+    const rawKey = eq === -1 ? part : part.slice(0, eq);
+    const rawVal = eq === -1 ? "" : part.slice(eq + 1);
+    try {
+      queryMap.set(
+        decodeURIComponent(rawKey.replace(/\+/g, " ")),
+        decodeURIComponent(rawVal.replace(/\+/g, " ")),
+      );
+    } catch {
+      queryMap.set(rawKey, rawVal);
+    }
   }
   return {
     pathname: rawUrl.slice(0, qIndex),
-    query: new URLSearchParams(rawUrl.slice(qIndex + 1)),
+    query: new URLSearchParams(rawQuery),
+    queryMap,
   };
 }
 
@@ -347,7 +371,7 @@ export async function startDemoServer(
     relayHandler: (req: IncomingRequest, res: ServerResponseLike) => void,
   ): Promise<void> {
     const method = (req.method ?? "GET").toUpperCase();
-    const { pathname, query } = parseQuery(req.url ?? "/");
+    const { pathname, query, queryMap } = parseQuery(req.url ?? "/");
 
     if (method === "GET" && pathname === "/favicon.ico") {
       writeText(res, 204, "image/x-icon", "");
@@ -411,7 +435,7 @@ export async function startDemoServer(
               endpoint: "control",
               token,
               headers: req.headers,
-              query: new Map(query.entries()),
+              query: queryMap,
             });
             if (resolved === null || resolved === undefined) {
               throw new RelayError("UNAUTHORIZED", "authentication required");
