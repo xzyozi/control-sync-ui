@@ -5,9 +5,9 @@ document_number: "CSU-ENV-001"
 document_role: "normative"
 ssot_scope: "environment"
 status: "approved"
-version: "1.10"
+version: "1.11"
 created_at: "2026-11-28"
-updated_at: "2026-11-28"
+updated_at: "2026-11-29"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "状態同期基盤（v0.1 MVP）の開発・検証環境について、変更できない条件と、品質ゲートの実行条件・合格基準を定義するため"
@@ -60,7 +60,7 @@ related_documents:
 
 - **ツール**: Biome（lint。書式の検査は現在無効で、§4.4 を参照）、TypeScript（型検査とビルド）、Vitest（単体テスト）。雛形は `templates/typescript/` に従う（[手順書](./typescript_setup.md)）。
 - **依存管理**: [依存管理](./dependency_management.md) に従う。`package-lock.json` は、必ず Git の追跡対象にする（CI の `npm ci` に必須）。この規則は本書を正本とし、手順書は本書を参照する。
-- **`core` の依存**: ランタイムの依存パッケージを持たない。開発用の依存（`devDependencies`）だけを許可する。また、`tsconfig.base.json` の `lib` に DOM を含めないため、`core` が DOM に依存すると、型検査（QG-002）で失敗する。
+- **`core`・`relay` の依存と依存方向**: `core` と `relay` はランタイムの依存パッケージを持たない（`devDependencies` のみ許可）。また、`tsconfig.base.json` の `lib` に DOM を含めないため、`core` が DOM に依存すると、型検査（QG-002）で失敗する。各パッケージの `package.json` 依存および `src/` 内の import 方向・`node:*` 禁止制約は、`npm run check:deps`（OP-12）で機械的に検証する。
 
 ### 4.3 ビルド・パッケージング・配布
 
@@ -79,7 +79,7 @@ CI は、`main` と `develop` への `push` と `pull_request` で実行する�
 
 | ゲートID | 検証種別         | 実行コマンドまたはワークフロー                                                                | 適用条件                                                               | 合格基準                                   |
 | :------- | :--------------- | :-------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------- | :----------------------------------------- |
-| QG-001   | 静的解析（lint） | `npm run lint`（ワークフロー: `ci-typescript.yml`）                                           | ルートに `package.json` があるとき。TypeScript のソースを変更する PR。 | 指摘 0 件。                                |
+| QG-001   | 静的解析（lint・依存方向） | `npm run check:deps`・`npm run lint`（ワークフロー: `ci-typescript.yml`） | ルートに `package.json` があるとき。TypeScript のソースまたは `package.json` を変更する PR。 | 依存違反・指摘 0 件。 |
 | QG-002   | 型検査           | `npm run typecheck`（ワークフロー: `ci-typescript.yml`）                                      | QG-001 と同じ。                                                        | 型エラー 0 件。`strict: true` であること。 |
 | QG-003   | 単体テスト       | `npm test`（ワークフロー: `ci-typescript.yml`）                                               | QG-001 と同じ。テストが存在するとき。                                  | すべてのテストが合格する。                 |
 | QG-004   | ビルド           | `npm run build`（ワークフロー: `ci-typescript.yml`）                                          | QG-001 と同じ。                                                        | 各パッケージの `dist/` が出力される。      |
@@ -109,7 +109,7 @@ CI は、`main` と `develop` への `push` と `pull_request` で実行する�
 | 確認項目                | 確認方法                                                | 合格条件                         | 証跡                        |
 | :---------------------- | :------------------------------------------------------ | :------------------------------- | :-------------------------- |
 | 品質ゲートの実行        | PR で、QG-001〜QG-006 の CI が実行される。              | 該当するゲートがすべて成功する。 | GitHub Actions の実行結果。 |
-| `core` の依存の有無     | `core` の `package.json` の `dependencies` を確認する。 | `dependencies` が空である。      | PR の差分。                 |
+| `core`・各パッケージの依存方向 | `npm run check:deps`（`.github/scripts/check_dependencies.mjs`）を CI で実行する。 | Zero-Dependency・BD §2.2 の依存方向違反・循環依存が 0 件である。 | GitHub Actions の実行結果・PR の差分。 |
 | `strict: true` の有効化 | `tsconfig` を確認する。                                 | `strict` が `true` である。      | PR の差分。                 |
 
 ## 6. 例外・適用差異
@@ -148,6 +148,7 @@ CI は、`main` と `develop` への `push` と `pull_request` で実行する�
 | Rev.1.5 | 2026-11-28 | xzyozi | ロックファイル生成ワークフローに、公開から3日以内の版を固定しない設定（`--before`）を追加し、§4.6 に明記。                                                                                                                                                                      |
 | Rev.1.6 | 2026-11-28 | xzyozi | `package-lock.json` をルートにコミットし、`generate-lockfile.yml` を削除して例外 EX-002 を解除。                                                                                                                                                                                |
 | Rev.1.7 | 2026-11-28 | xzyozi | ADR-008（`accepted`）の決定を §4.3 へ反映し、`exports`・`types`・`sideEffects`・`engines`・ワークスペース/`file:` 両対応および統合手順書への参照を追加。                                                                                                                          |
+| Rev.1.8 | 2026-11-28 | xzyozi | §4.3 に版の方針（Git タグ `vX.Y.Z`、破壊的変更時の版上げ、`schemaVersion` / `storageVersion` の互換性範囲）を追加。 |
+| Rev.1.9 | 2026-11-28 | xzyozi | §1 の対象範囲（5パッケージ）・§4.4 の `e2e.yml` 自動検証・§4.6 の `generate-lockfile.yml` 記述整理を反映し、v0.1.0 リリースに向けて status を `approved` へ更新。 |
 | Rev.1.10 | 2026-11-28 | xzyozi | #8 対応として §4.5 に認証トークンの注入方針（`authToken` / `authenticate`）と監査ログの秘密情報非出力を追記。 |
-| Rev.1.8 | 2026-11-28 | xzyozi | §4.3 に版の方針（Git タグ `vX.Y.Z`、破壊的変更時の版上げ、`schemaVersion` / `storageVersion` の互換性範囲）を追加。                                                                                                                                                              |
-| Rev.1.9 | 2026-11-28 | xzyozi | §1 の対象範囲（5パッケージ）・§4.4 の `e2e.yml` 自動検証・§4.6 の `generate-lockfile.yml` 記述整理を反映し、v0.1.0 リリースに向けて status を `approved` へ更新。                                                                                                             |
+| Rev.1.11 | 2026-11-29 | xzyozi | OP-12 対応として、パッケージ間の依存方向・Zero-Dependency・`node:*` 禁止を機械検証する `npm run check:deps`（`.github/scripts/check_dependencies.mjs`）を §4.2・§4.4（QG-001）・§5 に追記。 |

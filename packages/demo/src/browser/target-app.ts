@@ -49,6 +49,7 @@ async function main(): Promise<void> {
       ? [rawRetry, rawRetry * 2, rawRetry * 4]
       : undefined;
   const autoConnect = params.get("autoConnect") !== "false";
+  const authToken = params.get("authToken") ?? "";
 
   el("target-room").textContent = roomId;
   el("target-id").textContent = targetId;
@@ -104,6 +105,7 @@ async function main(): Promise<void> {
   const transport = new HttpTransport({
     baseUrl: relayBaseUrl,
     schemaVersion: DEMO_SCHEMA_VERSION,
+    ...(authToken.length > 0 ? { authToken } : {}),
   });
 
   engine = new SyncEngine({

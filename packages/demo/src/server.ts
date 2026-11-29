@@ -50,7 +50,10 @@ export interface DemoServerOptions extends RelayOptions, RelayServerOptions {
 
 export interface DemoServer extends RelayServer {
   readonly relay: RelayCore;
-  createRoom(roomId: string): void;
+  createRoom(
+    roomId: string,
+    roomOpts?: Parameters<RelayCore["createRoom"]>[1],
+  ): void;
 }
 
 interface ServerEventRecord {
@@ -150,14 +153,24 @@ export async function startDemoServer(
   const presenceExpiry = new Map<string, Map<string, number>>();
   const roomEvents = new Map<string, Map<number, ServerEventRecord>>();
 
+  const summaryRoomKey = (
+    roomId: string,
+    context?: Parameters<RelayCore["getControl"]>[3],
+  ): string => {
+    const tenantId = context?.principal?.tenantId ?? context?.tenantId;
+    return tenantId !== undefined && tenantId.length > 0
+      ? `${tenantId}::${roomId}`
+      : roomId;
+  };
+
   const getCounter = (
     outer: Map<string, Map<string, number>>,
-    roomId: string,
+    key: string,
   ): Map<string, number> => {
-    let inner = outer.get(roomId);
+    let inner = outer.get(key);
     if (inner === undefined) {
       inner = new Map();
-      outer.set(roomId, inner);
+      outer.set(key, inner);
     }
     return inner;
   };
@@ -195,7 +208,7 @@ export async function startDemoServer(
       context?: Parameters<RelayCore["presence"]>[3],
     ) => {
       relay.presence(roomId, request, env, context);
-      getCounter(presenceExpiry, roomId).set(
+      getCounter(presenceExpiry, summaryRoomKey(roomId, context)).set(
         request.targetId,
         now() + presenceTtlMs,
       );
@@ -208,7 +221,7 @@ export async function startDemoServer(
       context?: Parameters<RelayCore["connect"]>[4],
     ) => {
       const closeInner = relay.connect(roomId, request, listener, env, context);
-      const counts = getCounter(sseCounts, roomId);
+      const counts = getCounter(sseCounts, summaryRoomKey(roomId, context));
       counts.set(request.targetId, (counts.get(request.targetId) ?? 0) + 1);
       let closed = false;
       return () => {
@@ -232,10 +245,11 @@ export async function startDemoServer(
       context?: Parameters<RelayCore["pushEvents"]>[3],
     ) => {
       const res = relay.pushEvents(roomId, request, env, context);
-      let log = roomEvents.get(roomId);
+      const key = summaryRoomKey(roomId, context);
+      let log = roomEvents.get(key);
       if (log === undefined) {
         log = new Map();
-        roomEvents.set(roomId, log);
+        roomEvents.set(key, log);
       }
       const rawEvents = Array.isArray(request.events) ? request.events : [];
       const payloadById = new Map<
@@ -372,17 +386,24 @@ export async function startDemoServer(
       if (summaryMatch !== null) {
         const roomId = decodeURIComponent(summaryMatch[1] ?? "");
         const targetId = query.get("targetId") ?? "target-1";
+        const tenantId = query.get("tenantId") ?? undefined;
+        const summaryContext =
+          tenantId !== undefined && tenantId.length > 0
+            ? { tenantId }
+            : undefined;
+        const summaryKey = summaryRoomKey(roomId, summaryContext);
         try {
           const snapshot = relay.getControl(
             roomId,
             { targetId },
             { schemaVersion, requestId: `demo-summary-${now()}` },
+            summaryContext,
           );
-          const connected = (sseCounts.get(roomId)?.get(targetId) ?? 0) > 0;
-          const expiresAt = presenceExpiry.get(roomId)?.get(targetId);
+          const connected = (sseCounts.get(summaryKey)?.get(targetId) ?? 0) > 0;
+          const expiresAt = presenceExpiry.get(summaryKey)?.get(targetId);
           const targetOnline =
             connected && expiresAt !== undefined && expiresAt > now();
-          const events = [...(roomEvents.get(roomId)?.values() ?? [])].sort(
+          const events = [...(roomEvents.get(summaryKey)?.values() ?? [])].sort(
             (a, b) => a.eventSeq - b.eventSeq,
           );
           writeText(
@@ -428,6 +449,6 @@ export async function startDemoServer(
     baseUrl: demoServer.baseUrl,
     close: () => demoServer.close(),
     relay,
-    createRoom: (roomId: string) => relay.createRoom(roomId),
+    createRoom: (roomId, roomOpts) => relay.createRoom(roomId, roomOpts),
   };
 }

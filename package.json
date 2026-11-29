@@ -6,6 +6,7 @@
   "type": "module",
   "workspaces": ["packages/*"],
   "scripts": {
+    "check:deps": "node .github/scripts/check_dependencies.mjs",
     "lint": "biome lint .",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",

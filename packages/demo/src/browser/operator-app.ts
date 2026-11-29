@@ -56,6 +56,8 @@ async function main(): Promise<void> {
   const relayBaseUrl = (
     params.get("relayBaseUrl") ?? window.location.origin
   ).replace(/\/+$/, "");
+  const authToken = params.get("authToken") ?? "";
+  const tenantId = params.get("tenantId") ?? "";
 
   el("op-room").textContent = roomId;
   el("op-target-id").textContent = targetId;
@@ -68,8 +70,10 @@ async function main(): Promise<void> {
   };
 
   async function refresh(): Promise<void> {
+    const tenantQuery =
+      tenantId.length > 0 ? `&tenantId=${encodeURIComponent(tenantId)}` : "";
     const res = await fetch(
-      `${relayBaseUrl}/demo-api/rooms/${encodeURIComponent(roomId)}/summary?targetId=${encodeURIComponent(targetId)}`,
+      `${relayBaseUrl}/demo-api/rooms/${encodeURIComponent(roomId)}/summary?targetId=${encodeURIComponent(targetId)}${tenantQuery}`,
     );
     if (!res.ok) {
       return;
@@ -103,6 +107,9 @@ async function main(): Promise<void> {
         "Content-Type": "application/json",
         "X-Schema-Version": DEMO_SCHEMA_VERSION,
         "X-Request-Id": nextRequestId(),
+        ...(authToken.length > 0
+          ? { Authorization: `Bearer ${authToken}` }
+          : {}),
       },
       body: JSON.stringify(body),
     });
@@ -162,8 +169,10 @@ async function main(): Promise<void> {
 
   // サーバー更新通知（SSE）を購読し、変更があるたびにサマリを再取得する。
   const observerId = `operator-observer-${Date.now()}`;
+  const tokenQuery =
+    authToken.length > 0 ? `&token=${encodeURIComponent(authToken)}` : "";
   const es = new EventSource(
-    `${relayBaseUrl}/rooms/${encodeURIComponent(roomId)}/notifications?targetId=${encodeURIComponent(observerId)}&schemaVersion=${encodeURIComponent(DEMO_SCHEMA_VERSION)}&requestId=${encodeURIComponent(nextRequestId())}`,
+    `${relayBaseUrl}/rooms/${encodeURIComponent(roomId)}/notifications?targetId=${encodeURIComponent(observerId)}&schemaVersion=${encodeURIComponent(DEMO_SCHEMA_VERSION)}&requestId=${encodeURIComponent(nextRequestId())}${tokenQuery}`,
   );
   es.onmessage = () => {
     void refresh();
