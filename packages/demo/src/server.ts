@@ -1,7 +1,10 @@
 import {
+  ERROR_STATUS,
   type IncomingRequest,
   RelayCore,
+  RelayError,
   type RelayOptions,
+  type RelayRequestContext,
   type RelayServer,
   type RelayServerOptions,
   type ServerResponseLike,
@@ -50,7 +53,10 @@ export interface DemoServerOptions extends RelayOptions, RelayServerOptions {
 
 export interface DemoServer extends RelayServer {
   readonly relay: RelayCore;
-  createRoom(roomId: string): void;
+  createRoom(
+    roomId: string,
+    roomOpts?: Parameters<RelayCore["createRoom"]>[1],
+  ): void;
 }
 
 interface ServerEventRecord {
@@ -110,14 +116,38 @@ function writeText(
 function parseQuery(rawUrl: string): {
   readonly pathname: string;
   readonly query: URLSearchParams;
+  readonly queryMap: ReadonlyMap<string, string>;
 } {
   const qIndex = rawUrl.indexOf("?");
   if (qIndex === -1) {
-    return { pathname: rawUrl, query: new URLSearchParams() };
+    return {
+      pathname: rawUrl,
+      query: new URLSearchParams(),
+      queryMap: new Map(),
+    };
+  }
+  const rawQuery = rawUrl.slice(qIndex + 1);
+  const queryMap = new Map<string, string>();
+  for (const part of rawQuery.split("&")) {
+    if (part.length === 0) {
+      continue;
+    }
+    const eq = part.indexOf("=");
+    const rawKey = eq === -1 ? part : part.slice(0, eq);
+    const rawVal = eq === -1 ? "" : part.slice(eq + 1);
+    try {
+      queryMap.set(
+        decodeURIComponent(rawKey.replace(/\+/g, " ")),
+        decodeURIComponent(rawVal.replace(/\+/g, " ")),
+      );
+    } catch {
+      queryMap.set(rawKey, rawVal);
+    }
   }
   return {
     pathname: rawUrl.slice(0, qIndex),
-    query: new URLSearchParams(rawUrl.slice(qIndex + 1)),
+    query: new URLSearchParams(rawQuery),
+    queryMap,
   };
 }
 
@@ -150,14 +180,24 @@ export async function startDemoServer(
   const presenceExpiry = new Map<string, Map<string, number>>();
   const roomEvents = new Map<string, Map<number, ServerEventRecord>>();
 
+  const summaryRoomKey = (
+    roomId: string,
+    context?: Parameters<RelayCore["getControl"]>[3],
+  ): string => {
+    const tenantId = context?.principal?.tenantId ?? context?.tenantId;
+    return tenantId !== undefined && tenantId.length > 0
+      ? `${tenantId}::${roomId}`
+      : roomId;
+  };
+
   const getCounter = (
     outer: Map<string, Map<string, number>>,
-    roomId: string,
+    key: string,
   ): Map<string, number> => {
-    let inner = outer.get(roomId);
+    let inner = outer.get(key);
     if (inner === undefined) {
       inner = new Map();
-      outer.set(roomId, inner);
+      outer.set(key, inner);
     }
     return inner;
   };
@@ -195,7 +235,7 @@ export async function startDemoServer(
       context?: Parameters<RelayCore["presence"]>[3],
     ) => {
       relay.presence(roomId, request, env, context);
-      getCounter(presenceExpiry, roomId).set(
+      getCounter(presenceExpiry, summaryRoomKey(roomId, context)).set(
         request.targetId,
         now() + presenceTtlMs,
       );
@@ -208,7 +248,7 @@ export async function startDemoServer(
       context?: Parameters<RelayCore["connect"]>[4],
     ) => {
       const closeInner = relay.connect(roomId, request, listener, env, context);
-      const counts = getCounter(sseCounts, roomId);
+      const counts = getCounter(sseCounts, summaryRoomKey(roomId, context));
       counts.set(request.targetId, (counts.get(request.targetId) ?? 0) + 1);
       let closed = false;
       return () => {
@@ -232,10 +272,11 @@ export async function startDemoServer(
       context?: Parameters<RelayCore["pushEvents"]>[3],
     ) => {
       const res = relay.pushEvents(roomId, request, env, context);
-      let log = roomEvents.get(roomId);
+      const key = summaryRoomKey(roomId, context);
+      let log = roomEvents.get(key);
       if (log === undefined) {
         log = new Map();
-        roomEvents.set(roomId, log);
+        roomEvents.set(key, log);
       }
       const rawEvents = Array.isArray(request.events) ? request.events : [];
       const payloadById = new Map<
@@ -330,7 +371,7 @@ export async function startDemoServer(
     relayHandler: (req: IncomingRequest, res: ServerResponseLike) => void,
   ): Promise<void> {
     const method = (req.method ?? "GET").toUpperCase();
-    const { pathname, query } = parseQuery(req.url ?? "/");
+    const { pathname, query, queryMap } = parseQuery(req.url ?? "/");
 
     if (method === "GET" && pathname === "/favicon.ico") {
       writeText(res, 204, "image/x-icon", "");
@@ -372,17 +413,57 @@ export async function startDemoServer(
       if (summaryMatch !== null) {
         const roomId = decodeURIComponent(summaryMatch[1] ?? "");
         const targetId = query.get("targetId") ?? "target-1";
+        const queryTenantId = query.get("tenantId") ?? undefined;
         try {
+          let principal: RelayRequestContext["principal"];
+          if (options.authenticate !== undefined) {
+            const rawAuth = req.headers.authorization;
+            const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+            const bearerMatch =
+              typeof authHeader === "string"
+                ? /^Bearer\s+(.+)$/i.exec(authHeader)
+                : null;
+            const candidate = bearerMatch?.[1]?.trim();
+            const token =
+              candidate !== undefined && candidate.length > 0
+                ? candidate
+                : undefined;
+            const resolved = await options.authenticate({
+              method,
+              pathname,
+              roomId,
+              endpoint: "control",
+              token,
+              headers: req.headers,
+              query: queryMap,
+            });
+            if (resolved === null || resolved === undefined) {
+              throw new RelayError("UNAUTHORIZED", "authentication required");
+            }
+            principal = resolved;
+          }
+          const summaryContext: RelayRequestContext | undefined =
+            principal !== undefined ||
+            (queryTenantId !== undefined && queryTenantId.length > 0)
+              ? {
+                  ...(principal !== undefined ? { principal } : {}),
+                  ...(queryTenantId !== undefined && queryTenantId.length > 0
+                    ? { tenantId: queryTenantId }
+                    : {}),
+                }
+              : undefined;
+          const summaryKey = summaryRoomKey(roomId, summaryContext);
           const snapshot = relay.getControl(
             roomId,
             { targetId },
             { schemaVersion, requestId: `demo-summary-${now()}` },
+            summaryContext,
           );
-          const connected = (sseCounts.get(roomId)?.get(targetId) ?? 0) > 0;
-          const expiresAt = presenceExpiry.get(roomId)?.get(targetId);
+          const connected = (sseCounts.get(summaryKey)?.get(targetId) ?? 0) > 0;
+          const expiresAt = presenceExpiry.get(summaryKey)?.get(targetId);
           const targetOnline =
             connected && expiresAt !== undefined && expiresAt > now();
-          const events = [...(roomEvents.get(roomId)?.values() ?? [])].sort(
+          const events = [...(roomEvents.get(summaryKey)?.values() ?? [])].sort(
             (a, b) => a.eventSeq - b.eventSeq,
           );
           writeText(
@@ -397,7 +478,16 @@ export async function startDemoServer(
               serverEvents: events,
             }),
           );
-        } catch {
+        } catch (err) {
+          if (err instanceof RelayError) {
+            writeText(
+              res,
+              ERROR_STATUS[err.code] ?? 500,
+              "application/json; charset=utf-8",
+              JSON.stringify({ code: err.code, message: err.message }),
+            );
+            return;
+          }
           writeText(
             res,
             404,
@@ -428,6 +518,6 @@ export async function startDemoServer(
     baseUrl: demoServer.baseUrl,
     close: () => demoServer.close(),
     relay,
-    createRoom: (roomId: string) => relay.createRoom(roomId),
+    createRoom: (roomId, roomOpts) => relay.createRoom(roomId, roomOpts),
   };
 }

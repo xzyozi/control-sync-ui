@@ -53,6 +53,10 @@ jobs:
             npm install
           fi
 
+      - name: Dependency direction check (OP-12)
+        if: steps.check_pkg.outputs.has_pkg == 'true'
+        run: npm run check:deps --if-present
+
       - name: Lint check
         if: steps.check_pkg.outputs.has_pkg == 'true'
         run: npm run lint --if-present
