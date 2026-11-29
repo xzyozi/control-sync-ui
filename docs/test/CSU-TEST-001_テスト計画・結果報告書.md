@@ -5,7 +5,7 @@ document_number: "CSU-TEST-001"
 document_role: "evidence"
 ssot_scope: "test_evidence"
 status: "approved"
-version: "0.4"
+version: "0.5"
 created_at: "2026-11-28"
 updated_at: "2026-11-29"
 author: "xzyozi"
@@ -117,6 +117,7 @@ related_documents:
 | TC-122   | `createdAt` の既定値              | `createdAt` を省略して追記する。指定して追記する                                              | 省略した場合は、追記時の時刻が設定される。指定した場合は、その値が使われる。                                                              | TR-122         | 省略時 `now()`・指定値優先を確認                | Pass | `core/test/domain-store.test.ts`                                                 |
 | TC-123   | `controlSeq` の不正な値           | `ControlStore.applyControl` に、NaN、負の値、小数、無限大を渡す                               | `RangeError` になり、状態は変更されない。その後も、古い応答は反映されない。                                                               | TR-123         | `RangeError` 送出と状態不変を確認               | Pass | `core/test/control-store.test.ts`                                                |
 | TC-124   | `UNAUTHORIZED`/`FORBIDDEN`/`INVARIANT_VIOLATION` 停止（#8） | `fetchControl`・`pushEvents`・`sendPresence` で認証認可または不変条件エラーを返す             | 再試行せずにそれぞれ対応する `StopReason` で `Stopped` になり、永続状態は変化しない。                                                     | TR-124         | 3種別とも再試行なし停止・永続状態不変を確認     | Pass | `core/test/sync-engine.test.ts`、`demo/test/protocol-e2e.test.ts`                |
+| TC-125   | `AsyncRelayCore` と非同期 `RelayStorePort` 差し替え | 非同期ストア注入で制御・イベント永続・CAS 競合・RENEW/tick 競合・並行冪等・SSE 途中切断・タイマー復旧を実行する | 再起動復元・payload 永続化・`expectedLeaseExpiresAt` CAS・並行冪等・リスナー非リーク・タイマー復旧を確認。                                | TR-125         | CAS 期限検証・並行冪等・SSE 切断・タイマー復旧を確認 | Pass | `relay/test/store-port.test.ts`                                                  |
 
 ### 4.3 データ構造（DS）と非機能要件の確認
 
@@ -151,9 +152,13 @@ related_documents:
 | `46146236648`                                                                                | 2026-11-28 | GitHub Actions (`ubuntu-latest`)  | `Browser E2E` (`browser-e2e.mjs` + `submodule-integration.mjs`) | **Pass**（Chrome E2E 全観点合格、workspaces/`file:` 統合合格） | [Browser E2E Run 46146236648](https://github.com/xzyozi/control-sync-ui/actions/runs/46146236648) |
 | `46158364390`                                                                                | 2026-11-29 | GitHub Actions (`ubuntu-latest`)  | `TypeScript CI` (`lint` / `typecheck` / `test` / `build`、#8 含む) | **Pass**（15 テストファイル / 142 テスト全合格、エラー 0 件） | [TypeScript CI Run 46158364390](https://github.com/xzyozi/control-sync-ui/actions/runs/46158364390) |
 | `46158364367`                                                                                | 2026-11-29 | GitHub Actions (`ubuntu-latest`)  | `Browser E2E` (`browser-e2e.mjs` + `submodule-integration.mjs`、#8 含む) | **Pass**（Chrome E2E 全観点合格、workspaces/`file:` 統合合格） | [Browser E2E Run 46158364367](https://github.com/xzyozi/control-sync-ui/actions/runs/46158364367) |
+| `46208802950`                                                                                | 2026-11-29 | GitHub Actions (`ubuntu-latest`)  | `TypeScript CI` (`lint` / `typecheck` / `test` / `build`、PR #39 `c3f29fb`) | **Pass**（16 テストファイル / 145 テスト全合格、エラー 0 件） | [TypeScript CI Run 46208802950](https://github.com/xzyozi/control-sync-ui/actions/runs/46208802950) |
+| `46208802978`                                                                                | 2026-11-29 | GitHub Actions (`ubuntu-latest`)  | `Browser E2E` (`browser-e2e.mjs` + `submodule-integration.mjs`、PR #39 `c3f29fb`) | **Pass**（Chrome E2E 全観点合格、workspaces/`file:` 統合合格） | [Browser E2E Run 46208802978](https://github.com/xzyozi/control-sync-ui/actions/runs/46208802978) |
+| `46209700804`                                                                                | 2026-11-29 | GitHub Actions (`ubuntu-latest`)  | `TypeScript CI` (`lint` / `typecheck` / `test` / `build`、PR #39 `f32960d`) | **Pass**（16 テストファイル / 150 テスト全合格、エラー 0 件） | [TypeScript CI Run 46209700804](https://github.com/xzyozi/control-sync-ui/actions/runs/46209700804) |
+| `46209700646`                                                                                | 2026-11-29 | GitHub Actions (`ubuntu-latest`)  | `Browser E2E` (`browser-e2e.mjs` + `submodule-integration.mjs`、PR #39 `f32960d`) | **Pass**（Chrome E2E 全観点合格、workspaces/`file:` 統合合格） | [Browser E2E Run 46209700646](https://github.com/xzyozi/control-sync-ui/actions/runs/46209700646) |
 
 - **総合判定**: **合格（Pass）**。
-- **判定理由**: TC-001〜TC-017、TC-101〜TC-124、TC-201〜TC-205、TC-301〜TC-308 のすべてが自動テストおよび実ブラウザ E2E で Pass し、品質ゲート QG-001〜QG-006 を満たしている。
+- **判定理由**: TC-001〜TC-017、TC-101〜TC-125、TC-201〜TC-205、TC-301〜TC-308 のすべてが自動テストおよび実ブラウザ E2E で Pass し、品質ゲート QG-001〜QG-006 を満たしている。
 
 ## 6. 未実施・対象外・テスト差異
 
@@ -190,3 +195,4 @@ related_documents:
 | Rev.0.2 | 2026-11-28 | xzyozi | レビュー指摘（#25）を反映し、§1 のテスト対象に `transport-http` を追加、§4.4 に `TC-301〜TC-307` を定義。 |
 | Rev.0.3 | 2026-11-28 | xzyozi | v0.1 MVP 実装完了に伴い、TC-001〜TC-307 の実績結果・判定・証跡（`TypeScript CI` / `Browser E2E`）を記録し、status を `approved` へ更新。 |
 | Rev.0.4 | 2026-11-29 | xzyozi | #8 対応として TC-014〜TC-017・TC-124・TC-308 を追加し、`feat/issue-8-authz-invariants`（`74548f9`）の CI 実績（15 ファイル / 142 テスト合格）を記録。 |
+| Rev.0.5 | 2026-11-29 | xzyozi | `RelayStorePort` / `AsyncRelayCore` 対応として TC-125 と PR #39（`c3f29fb`・`f32960d`）の CI 実績（16 ファイル / 150 テスト合格）を記録。 |

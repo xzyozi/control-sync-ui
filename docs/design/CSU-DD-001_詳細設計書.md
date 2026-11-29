@@ -5,9 +5,9 @@ document_number: "CSU-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "approved"
-version: "1.5"
+version: "1.6"
 created_at: "2026-11-28"
-updated_at: "2026-11-28"
+updated_at: "2026-11-29"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "状態同期基盤（v0.1 MVP）の各モジュールの処理手順、DTO、状態遷移、TTL・再試行の具体値、失敗時契約を定義し、実装・変更時の不整合を防ぐため"
@@ -356,6 +356,7 @@ sequenceDiagram
 | TR-122 | F-001        | `createdAt` を省略した場合は、追記時の時刻が設定され、指定した場合は、その値が使われる。                                                                                                                                                                                                                                                                                   | 正常             | TC-122           |
 | TR-123 | F-002        | `controlSeq` が NaN、負の値、小数、無限大の場合は `RangeError` になり、状態は変更されず、その後も古い応答は反映されない。                                                                                                                                                                                                                                                  | 異常・境界       | TC-123           |
 | TR-124 | F-004        | `SyncEngine` が `UNAUTHORIZED`、`FORBIDDEN`、`INVARIANT_VIOLATION` を受けた場合、再試行せず対応する `StopReason` で `Stopped` になり、永続状態は変化しない。                                                                                                                                                                                                             | 認証・認可・停止 | TC-124           |
+| TR-125 | F-005、F-006 | `AsyncRelayCore` に差し替えた非同期 `RelayStorePort` 経由で、制御状態・lease・イベント重複排除および payload 永続化・`expectedLeaseExpiresAt` を含む CAS 競合再試行・SSE 途中切断ガード・タイマー障害復旧が動作する。 | 永続化差し替え   | TC-125           |
 
 ### 5.2 適用する品質ゲート
 
@@ -391,3 +392,4 @@ sequenceDiagram
 | Rev.1.3 | 2026-11-28 | xzyozi | `relay` の実装に合わせた更新。F-005: `eventId` の重複判定を `(targetId, eventId)` の組に変更（`eventId` は端末内で一意）。IF-006 の応答は成功した場合だけ保持し、クライアントは IF-006 を同時に1件だけ再試行する前提を明記。通知の listener の失敗は、呼び出し元に返さない。既知の制限（`events` は #6 まで削除しない、Room の削除は提供しない）を追記。                                                                                                                |
 | Rev.1.4 | 2026-11-28 | xzyozi | `SyncEngine` と `transport-http` のレビュー指摘（#24、#25）を反映。F-004: `schemaVersion` は `TransportPort` 実装側で保持する構成に合わせ、`notifyLocalEvents` と `Stopped` の理由（`UNEXPECTED` 等）を追記。§4.1 にクライアント側 `TransportErrorCode`（`INVALID_RESPONSE`、`HTTP_<status>`）を追記。                                                                                                                                                              |
 | Rev.1.5 | 2026-11-28 | xzyozi | #8 対応として §3.2・§4.1 に `UNAUTHORIZED`・`FORBIDDEN`・`INVARIANT_VIOLATION` の終端状態と対処方針を追記。 |
+| Rev.1.6 | 2026-11-29 | xzyozi | サーバー永続化差し替え（`RelayStorePort` / `AsyncRelayCore`）に対応する機能テスト要件 `TR-125` を追加。 |

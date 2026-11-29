@@ -1,14 +1,69 @@
 import { RelayError } from "./errors.js";
 import type { IncomingRequest, ServerResponseLike } from "./node-types.js";
-import type { RelayCore } from "./relay-core.js";
+import type { MaybePromise } from "./store.js";
 import type {
+  AcceptedEvent,
+  ControlSnapshot,
   Envelope,
+  LeaseResult,
   Notification,
+  NotificationListener,
   RelayEndpoint,
   RelayPrincipal,
   RelayRequestContext,
 } from "./types.js";
 import { isRecord } from "./validation.js";
+
+/** `createRelayHandler` / `startRelayServer` が受け付けるリレー実装の最小契約（同期・非同期両対応）。 */
+export interface RelayHandlerTarget {
+  tick(): MaybePromise<void>;
+  nextExpiry(): MaybePromise<number | null>;
+  getControl(
+    roomId: string,
+    request: { targetId: string },
+    env: Envelope,
+    context?: RelayRequestContext,
+  ): MaybePromise<ControlSnapshot>;
+  pushEvents(
+    roomId: string,
+    request: { targetId: string; controlSeq: number; events: unknown },
+    env: Envelope,
+    context?: RelayRequestContext,
+  ): MaybePromise<{ accepted: AcceptedEvent[] }>;
+  connect(
+    roomId: string,
+    request: { targetId: string },
+    listener: NotificationListener,
+    env: Envelope,
+    context?: RelayRequestContext,
+  ): MaybePromise<() => void>;
+  presence(
+    roomId: string,
+    request: { targetId: string },
+    env: Envelope,
+    context?: RelayRequestContext,
+  ): MaybePromise<void>;
+  lease(
+    roomId: string,
+    request: { operatorId: string; action: string },
+    env: Envelope,
+    context?: RelayRequestContext,
+  ): MaybePromise<LeaseResult>;
+  changeControl(
+    roomId: string,
+    request: { operatorId: string; targetId: string; sendFilter: unknown },
+    env: Envelope,
+    context?: RelayRequestContext,
+  ): MaybePromise<{ controlSeq: number }>;
+}
+
+function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
 
 declare const console: { error: (...data: unknown[]) => void };
 declare const TextDecoder: new (
@@ -21,6 +76,7 @@ declare function setTimeout(callback: () => void, ms: number): unknown;
 declare function clearTimeout(handle: unknown): void;
 
 const DEFAULT_MAX_BODY_BYTES = 1_048_576;
+const DEFAULT_EXPIRY_RETRY_DELAY_MS = 1_000;
 const ROOM_ROUTE_RE =
   /^\/rooms\/([^/]+)\/(control|events|notifications|presence|lease)$/;
 // HTTP ヘッダー値として安全な可視 ASCII と半角スペースのみを許可する（CR/LF や非 ASCII で ERR_INVALID_CHAR を防ぐ）。
@@ -62,6 +118,8 @@ export interface RelayHttpOptions {
   readonly allowCredentials?: boolean;
   /** 認証フック（#8）。省略時は認証なし（v0.1 互換）。 */
   readonly authenticate?: RelayAuthenticator;
+  /** `tick()` / `nextExpiry()` の一時失敗時にタイマーを再試行するまでの待機時間（既定 1000ms）。 */
+  readonly expiryRetryDelayMs?: number;
   /** 想定外の内部例外を処理する。既定は標準エラーへの出力。 */
   readonly onInternalError?: (error: unknown) => void;
 }
@@ -354,7 +412,7 @@ function writeEmpty(
  * lease の期限切れ解放タイマー（DD V-09）も管理する。
  */
 export function createRelayHandler(
-  relay: RelayCore,
+  relay: RelayHandlerTarget,
   options: RelayHttpOptions = {},
 ): RelayHttpController {
   const now = options.now ?? (() => Date.now());
@@ -362,12 +420,15 @@ export function createRelayHandler(
   const corsOrigin = options.corsOrigin === undefined ? "*" : options.corsOrigin;
   const allowCredentials = options.allowCredentials ?? false;
   const authenticate = options.authenticate;
+  const expiryRetryDelayMs =
+    options.expiryRetryDelayMs ?? DEFAULT_EXPIRY_RETRY_DELAY_MS;
   const onInternalError =
     options.onInternalError ??
     ((error) => console.error("[relay] unexpected http error:", error));
 
   let closed = false;
   let expiryTimer: unknown = null;
+  let timerGeneration = 0;
   const activeStreams = new Set<() => void>();
 
   const clearTimer = () => {
@@ -377,24 +438,66 @@ export function createRelayHandler(
     }
   };
 
+  const scheduleRetry = (gen: number, error: unknown) => {
+    onInternalError(error);
+    if (closed || gen !== timerGeneration) {
+      return;
+    }
+    clearTimer();
+    expiryTimer = setTimeout(() => {
+      expiryTimer = null;
+      if (!closed && gen === timerGeneration) {
+        scheduleLeaseExpiry();
+      }
+    }, expiryRetryDelayMs);
+  };
+
   const scheduleLeaseExpiry = () => {
     clearTimer();
     if (closed) {
       return;
     }
-    const next = relay.nextExpiry();
-    if (next === null) {
-      return;
-    }
-    const delay = Math.max(0, next - now());
-    expiryTimer = setTimeout(() => {
-      expiryTimer = null;
-      if (closed) {
+    const gen = ++timerGeneration;
+    const applyNext = (next: number | null) => {
+      if (closed || gen !== timerGeneration || next === null) {
         return;
       }
-      relay.tick();
-      scheduleLeaseExpiry();
-    }, delay);
+      const delay = Math.max(0, next - now());
+      expiryTimer = setTimeout(() => {
+        expiryTimer = null;
+        if (closed || gen !== timerGeneration) {
+          return;
+        }
+        try {
+          const ticked = relay.tick();
+          if (isPromiseLike<void>(ticked)) {
+            void ticked.then(
+              () => {
+                if (!closed && gen === timerGeneration) {
+                  scheduleLeaseExpiry();
+                }
+              },
+              (err) => scheduleRetry(gen, err),
+            );
+          } else {
+            scheduleLeaseExpiry();
+          }
+        } catch (err) {
+          scheduleRetry(gen, err);
+        }
+      }, delay);
+    };
+
+    try {
+      const rawNext = relay.nextExpiry();
+      if (isPromiseLike<number | null>(rawNext)) {
+        void rawNext.then(applyNext, (err) => scheduleRetry(gen, err));
+      } else {
+        applyNext(rawNext);
+      }
+    } catch (err) {
+      scheduleRetry(gen, err);
+    }
   };
 
   const close = () => {
@@ -402,6 +505,7 @@ export function createRelayHandler(
       return;
     }
     closed = true;
+    timerGeneration += 1;
     clearTimer();
     for (const closeStream of [...activeStreams]) {
       closeStream();
@@ -409,17 +513,27 @@ export function createRelayHandler(
     activeStreams.clear();
   };
 
-  const openSseStream = (
+  const openSseStream = async (
     res: ServerResponseLike,
     roomId: string,
     targetId: string,
     env: Envelope,
     context: RelayRequestContext | undefined,
-  ) => {
+  ): Promise<void> => {
     let streamClosed = false;
+    let abortedBeforeOpen = false;
     let disconnectRelay: (() => void) | null = null;
 
+    const onEarlyAbort = () => {
+      abortedBeforeOpen = true;
+    };
+    const cleanupEarlyAbort = () => {
+      res.removeListener?.("close", onEarlyAbort);
+      res.removeListener?.("error", onEarlyAbort);
+    };
+
     const closeStream = () => {
+      cleanupEarlyAbort();
       if (streamClosed) {
         return;
       }
@@ -448,8 +562,27 @@ export function createRelayHandler(
       }
     };
 
-    // 共通項目・認可・Room・targetId の検証を先に行い、失敗時は通常の HTTP エラーを返す（IF §4.3.3）。
-    disconnectRelay = relay.connect(roomId, { targetId }, listener, env, context);
+    // await 中の切断を検知できるよう、connect() より前に中断フラグを監視する。
+    res.on("close", onEarlyAbort);
+    res.on("error", onEarlyAbort);
+    try {
+      // 共通項目・認可・Room・targetId の検証を先に行い、失敗時は通常の HTTP エラーを返す（IF §4.3.3）。
+      disconnectRelay = await relay.connect(
+        roomId,
+        { targetId },
+        listener,
+        env,
+        context,
+      );
+    } catch (error) {
+      cleanupEarlyAbort();
+      throw error;
+    }
+    cleanupEarlyAbort();
+    if (abortedBeforeOpen || res.writableEnded) {
+      closeStream();
+      return;
+    }
     if (closed) {
       disconnectRelay();
       disconnectRelay = null;
@@ -590,14 +723,20 @@ export function createRelayHandler(
           );
           return;
         }
-        openSseStream(res, roomId, query.get("targetId") ?? "", env, context);
+        await openSseStream(
+          res,
+          roomId,
+          query.get("targetId") ?? "",
+          env,
+          context,
+        );
         scheduleLeaseExpiry();
         return;
       }
 
       if (endpoint === "control") {
         if (method === "GET") {
-          const snapshot = relay.getControl(
+          const snapshot = await relay.getControl(
             roomId,
             { targetId: query.get("targetId") ?? "" },
             env,
@@ -609,7 +748,7 @@ export function createRelayHandler(
         }
         if (method === "POST") {
           const body = await readJsonBody(req, maxBodyBytes);
-          const result = relay.changeControl(
+          const result = await relay.changeControl(
             roomId,
             {
               operatorId: body.operatorId as string,
@@ -659,7 +798,7 @@ export function createRelayHandler(
       const body = await readJsonBody(req, maxBodyBytes);
       switch (endpoint) {
         case "events": {
-          const result = relay.pushEvents(
+          const result = await relay.pushEvents(
             roomId,
             {
               targetId: body.targetId as string,
@@ -674,7 +813,7 @@ export function createRelayHandler(
           return;
         }
         case "presence": {
-          relay.presence(
+          await relay.presence(
             roomId,
             { targetId: body.targetId as string },
             env,
@@ -685,7 +824,7 @@ export function createRelayHandler(
           return;
         }
         case "lease": {
-          const result = relay.lease(
+          const result = await relay.lease(
             roomId,
             {
               operatorId: body.operatorId as string,
