@@ -107,6 +107,49 @@ async function main() {
     leaseTtlMs: 2_000,
     presenceTtlMs: 2_500,
   });
+  const authServer = await startDemoServer({
+    port: 0,
+    initialRooms: [],
+    leaseTtlMs: 15_000,
+    presenceTtlMs: 2_500,
+    requireTenant: true,
+    authenticate: ({ token }) => {
+      if (token === "tok-target") {
+        return {
+          subject: "user-target",
+          tenantId: "tenant-alpha",
+          targetIds: ["t-auth"],
+        };
+      }
+      if (token === "tok-op") {
+        return {
+          subject: "user-op",
+          tenantId: "tenant-alpha",
+          operatorIds: ["op-auth"],
+        };
+      }
+      if (token === "tok-other") {
+        return {
+          subject: "user-other",
+          tenantId: "tenant-beta",
+          operatorIds: ["op-beta"],
+        };
+      }
+      return null;
+    },
+    onValidatePushEvents: ({ events }) => {
+      for (const ev of events) {
+        if (typeof ev.payload.amount === "number" && ev.payload.amount > 100) {
+          return {
+            valid: false,
+            message: "amount must be <= 100",
+          };
+        }
+      }
+      return { valid: true };
+    },
+  });
+  authServer.createRoom("room-auth", { tenantId: "tenant-alpha" });
 
   const executablePath = process.env.CHROME_PATH || undefined;
   const browser = await chromium.launch({
@@ -502,12 +545,148 @@ async function main() {
     assert.equal(preservedEvents, 1);
     await ctxCorrupt.close();
 
+    // 6. #8 認証・認可・テナント分離・不変条件検証 E2E
+    // 6a. 未認証（authToken なし）の端末は UNAUTHORIZED (401) で Stopped になること。
+    let ignoreAuthNegativeErrors = true;
+    const unauthCtx = await browser.newContext();
+    const unauthPage = await unauthCtx.newPage();
+    attachErrorCollector(
+      unauthPage,
+      "auth-unauth-target",
+      errors,
+      () => ignoreAuthNegativeErrors,
+    );
+    await unauthPage.goto(
+      `${authServer.baseUrl}/target.html?roomId=room-auth&targetId=t-auth&dbName=csu-e2e-auth-unauth`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await waitForText(unauthPage, "sync-state", "Stopped");
+    await waitForContains(unauthPage, "target-error", "UNAUTHORIZED");
+    await unauthCtx.close();
+    ignoreAuthNegativeErrors = false;
+
+    // 6b. 正しいトークンと tenantId で認証済み接続・制御・Push が成功し、
+    // 不変条件違反イベントは INVARIANT_VIOLATION (422) で Stopped になること。
+    let ignoreInvariantErrors = false;
+    let ignoreOpNegativeErrors = false;
+    const authOpCtx = await browser.newContext();
+    const authTargetCtx = await browser.newContext();
+    const authOpPage = await authOpCtx.newPage();
+    const authTargetPage = await authTargetCtx.newPage();
+    attachErrorCollector(
+      authOpPage,
+      "auth-operator",
+      errors,
+      () => ignoreOpNegativeErrors,
+    );
+    attachErrorCollector(
+      authTargetPage,
+      "auth-target",
+      errors,
+      () => ignoreInvariantErrors,
+    );
+
+    await authOpPage.goto(
+      `${authServer.baseUrl}/operator.html?roomId=room-auth&targetId=t-auth&operatorId=op-auth&authToken=tok-op&tenantId=tenant-alpha`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await authTargetPage.goto(
+      `${authServer.baseUrl}/target.html?roomId=room-auth&targetId=t-auth&authToken=tok-target&dbName=csu-e2e-auth-ok`,
+      { waitUntil: "domcontentloaded" },
+    );
+
+    await waitForText(authTargetPage, "sync-state", "Ready");
+    await waitForText(authOpPage, "target-online", "ONLINE");
+
+    await authOpPage.getByTestId("btn-acquire").click();
+    await waitForText(authOpPage, "op-holder-id", "op-auth");
+    await authOpPage.getByTestId("select-filter-mode").selectOption("ALL");
+    await authOpPage.getByTestId("btn-apply-filter").click();
+    await waitForText(authOpPage, "op-send-filter", '{"mode":"ALL"}');
+    await waitForText(authTargetPage, "target-send-filter", '{"mode":"ALL"}');
+
+    await authTargetPage.getByTestId("input-event-amount").fill("25");
+    await authTargetPage.getByTestId("btn-add-event").click();
+    await waitForText(authTargetPage, "pending-count", "0");
+    await waitForText(authOpPage, "server-event-count", "1");
+
+    // operatorId なりすましは FORBIDDEN (403)、別テナントの同名 Room 参照はテナント物理分離により ROOM_NOT_FOUND (404) で拒否されること。
+    const spoofStatus = await authOpPage.evaluate(
+      async ({ baseUrl }) => {
+        const res = await fetch(`${baseUrl}/rooms/room-auth/lease`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Schema-Version": "1",
+            "X-Request-Id": "e2e-spoof-op-1",
+            Authorization: "Bearer tok-op",
+          },
+          body: JSON.stringify({ operatorId: "op-spoofed", action: "ACQUIRE" }),
+        });
+        const body = await res.json();
+        return { status: res.status, code: body.code };
+      },
+      { baseUrl: authServer.baseUrl },
+    );
+    assert.deepEqual(spoofStatus, { status: 403, code: "FORBIDDEN" });
+
+    ignoreOpNegativeErrors = true;
+    const unauthSummaryStatus = await authOpPage.evaluate(
+      async ({ baseUrl }) => {
+        const res = await fetch(
+          `${baseUrl}/demo-api/rooms/room-auth/summary?targetId=t-auth&tenantId=tenant-alpha`,
+        );
+        const body = await res.json();
+        return { status: res.status, code: body.code };
+      },
+      { baseUrl: authServer.baseUrl },
+    );
+    assert.deepEqual(unauthSummaryStatus, {
+      status: 401,
+      code: "UNAUTHORIZED",
+    });
+
+    const crossTenantStatus = await authOpPage.evaluate(
+      async ({ baseUrl }) => {
+        const res = await fetch(`${baseUrl}/rooms/room-auth/lease`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Schema-Version": "1",
+            "X-Request-Id": "e2e-cross-tenant-1",
+            Authorization: "Bearer tok-other",
+          },
+          body: JSON.stringify({ operatorId: "op-beta", action: "ACQUIRE" }),
+        });
+        const body = await res.json();
+        return { status: res.status, code: body.code };
+      },
+      { baseUrl: authServer.baseUrl },
+    );
+    ignoreOpNegativeErrors = false;
+    assert.deepEqual(crossTenantStatus, { status: 404, code: "ROOM_NOT_FOUND" });
+
+    // 不変条件（amount <= 100）に違反するイベントを送信すると INVARIANT_VIOLATION (422) で停止し、
+    // 違反イベントは未送信のままサーバー側イベント数も増加しないこと。
+    ignoreInvariantErrors = true;
+    await authTargetPage.getByTestId("input-event-amount").fill("999");
+    await authTargetPage.getByTestId("btn-add-event").click();
+    await waitForText(authTargetPage, "sync-state", "Stopped");
+    await waitForContains(authTargetPage, "target-error", "INVARIANT_VIOLATION");
+    await waitForText(authTargetPage, "pending-count", "1");
+    await waitForText(authOpPage, "server-event-count", "1");
+    ignoreInvariantErrors = false;
+
+    await authOpCtx.close();
+    await authTargetCtx.close();
+
     assert.deepEqual(errors, []);
     console.log(
-      "[e2e] Browser E2E passed: Must (A-D) and Should (E) verified in Chromium.",
+      "[e2e] Browser E2E passed: Must (A-D), Should (E), and #8 AuthN/AuthZ/Invariants verified in Chromium.",
     );
   } finally {
     await browser.close();
+    await authServer.close();
     await crossOriginRelay.close();
     await server.close();
   }

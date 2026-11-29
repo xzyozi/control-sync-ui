@@ -4,9 +4,9 @@ document_type: "operation_procedure"
 document_role: "procedure"
 ssot_scope: "operation"
 status: "approved"
-version: "1.1"
+version: "1.3"
 created_at: "2026-11-28"
-updated_at: "2026-11-28"
+updated_at: "2026-11-29"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "親プロジェクトが control-sync-ui を Git サブモジュールとして取り込み、ビルド・参照・初期化および Port 差し替えを行う手順を定義するため"
@@ -136,6 +136,7 @@ export async function startSyncClient(params: {
   const transport = new HttpTransport({
     baseUrl: params.baseUrl,
     schemaVersion: "1",
+    // 外部公開時は authToken: () => getAccessToken() 等で Bearer / SSE token を注入する（#8）
   });
 
   let seq = 0;
@@ -165,12 +166,44 @@ export async function startSyncClient(params: {
 
 ### 4.2 サーバー側（単体検証や組み込みリレーを使う場合）
 
-```ts
-import { RelayCore, startRelayServer } from "@csu/relay";
+インメモリ完結でよい場合は `RelayCore`、外部 DB（SQLite / PostgreSQL）や別プロセスのデータ基盤（例: `db-foundation-`）と連携して永続ストアを切り替えたい場合は `AsyncRelayCore` と `RelayStorePort` を使用します。
 
-const relay = new RelayCore({ schemaVersion: "1" });
-relay.createRoom("room-1");
-const server = await startRelayServer(relay, { port: 4173 });
+```ts
+import {
+  AsyncRelayCore,
+  InMemoryRelayStore,
+  RelayCore,
+  type RelayStorePort,
+  startRelayServer,
+} from "@csu/relay";
+
+// A. インメモリ同期版（単体検証向け）
+const syncRelay = new RelayCore({ schemaVersion: "1" });
+syncRelay.createRoom("room-1");
+
+// B. ストア差し替え可能な非同期版（外部 DB / DAO ブリッジ接続向け）
+// 前提:
+// 1. presence と SSE connections はプロセス内メモリ保持のため単一リレープロセス運用を前提とする。
+// 2. RelayStorePort.commitControl（expectedControlSeq / expectedHolderId / expectedLeaseExpiresAt 検査）
+//    および appendEvents はストア側で原子的に実行すること。
+const customStore: RelayStorePort = new InMemoryRelayStore(); // 任意の非同期ストアに差し替え可能
+const relay = new AsyncRelayCore({
+  store: customStore,
+  schemaVersion: "1",
+  // 外部公開時はテナント分離・不変条件検証フックを追加する（#8）
+  requireTenant: true,
+  onValidatePushEvents: ({ events }) => {
+    // 例: payload 構造の不変条件をチェック
+    if (events.some((e) => typeof e.payload.type !== "string")) {
+      return { valid: false, message: "payload.type is required" };
+    }
+  },
+});
+await relay.createRoom("room-1", { tenantId: "tenant-1" });
+const server = await startRelayServer(relay, {
+  port: 4173,
+  // authenticate: async ({ token }) => verifyToken(token),
+});
 ```
 
 ---
@@ -201,3 +234,5 @@ const server = await startRelayServer(relay, { port: 4173 });
 | :------ | :--------- | :----- | :-------------------------------------------------------------------- |
 | Rev.1.0 | 2026-11-28 | xzyozi | ADR-008（`accepted`）に基づき新規作成。                               |
 | Rev.1.1 | 2026-11-28 | xzyozi | §2 にタグ固定例、§6 に版の更新・互換性確認（CSU-ENV-001 §4.3）を追加。 |
+| Rev.1.2 | 2026-11-28 | xzyozi | §4.1・§4.2 に #8（`authToken`、`requireTenant`、`onValidatePushEvents`、`authenticate`）の組み込み例を追記。 |
+| Rev.1.3 | 2026-11-29 | xzyozi | §4.2 に `AsyncRelayCore` と `RelayStorePort` による外部ストア切り替え例を追記。 |

@@ -17,6 +17,7 @@ export interface ServerResponseLike {
   write(chunk: string): boolean;
   end(chunk?: string): void;
   on(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
 export interface HttpServerLike {

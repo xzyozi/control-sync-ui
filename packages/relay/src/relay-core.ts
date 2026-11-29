@@ -1,123 +1,58 @@
-import { DEFAULTS } from "./defaults.js";
 import { RelayError } from "./errors.js";
+import { RelayRuntime } from "./relay-logic.js";
+import { InMemoryRelayStore, type PersistedRoomState, type RoomKey } from "./store.js";
 import type {
   AcceptedEvent,
   ControlSnapshot,
-  ControlState,
+  CreateRoomOptions,
   Envelope,
+  LeaseAction,
   LeaseResult,
-  Notification,
   NotificationListener,
-  NotificationType,
+  RelayOperation,
   RelayOptions,
+  RelayRequestContext,
 } from "./types.js";
-import {
-  isRecord,
-  parseLeaseAction,
-  parseSendFilter,
-  requireSeq,
-  requireString,
-} from "./validation.js";
-
-// lib に DOM を含めず、@types/node にも依存しないため、使う分だけを宣言する。
-// 実行時は、グローバルの console を指す。
-declare const console: { error: (...data: unknown[]) => void };
-
-/** 端末ごとに一意な eventId のキー（DD §2.3: eventId は端末内で一意）。 */
-function eventKey(targetId: string, eventId: string): string {
-  return `${targetId}\u0000${eventId}`;
-}
-
-interface RoomState {
-  controlSeq: number;
-  control: ControlState;
-  /** lease の期限（ミリ秒）。保持者がいない場合は null。 */
-  leaseExpiresAt: number | null;
-  /** 同じ Room の中で、一意に増加する（DD V-10）。 */
-  eventSeq: number;
-  /** (targetId, eventId) ごとの eventSeq。ログの圧縮（#6）までは、削除しない。 */
-  events: Map<string, number>;
-  /** targetId ごとの presence の期限（ミリ秒）。 */
-  presence: Map<string, number>;
-  connections: Map<string, Set<NotificationListener>>;
-  /** requestId ごとの、最初の応答の保持（DD V-08）。 */
-  responses: Map<string, { controlSeq: number; expiresAt: number }>;
-}
+import { parseLeaseAction, parseSendFilter, requireString } from "./validation.js";
 
 /**
- * サーバーの判定ロジック（DD F-005〜F-008）。HTTP や SSE は扱わない。
- * 状態はメモリで持つ（v0.1 の参照実装、DS §1.1）。
- *
- * lease の期限切れは、期限の時刻に解放する（DD V-09）。実行環境は、`nextExpiry()`
- * の時刻に `tick()` を呼ぶ。各メソッドも、処理の前に期限を確認するので、
- * `tick()` が遅れても、期限切れの lease は使えない。
+ * 同期版サーバー判定ロジック（DD F-005〜F-008、#8 認可・テナント分離・不変条件検証）。
+ * 既定の `InMemoryRelayStore` を同期的に操作する。
+ * 外部 DB / 非同期ストア（`RelayStorePort`）へ切り替える場合は `AsyncRelayCore` を使用する。
  */
 export class RelayCore {
-  private readonly rooms = new Map<string, RoomState>();
-  private readonly now: () => number;
-  private readonly schemaVersion: string;
-  private readonly leaseTtlMs: number;
-  private readonly presenceTtlMs: number;
-  private readonly requestIdRetentionMs: number;
-  private readonly onListenerError: (error: unknown) => void;
+  private readonly store = new InMemoryRelayStore();
+  private readonly runtime: RelayRuntime;
 
   constructor(options: RelayOptions = {}) {
-    this.onListenerError =
-      options.onListenerError ??
-      ((error) => console.error("[relay] listener failed:", error));
-    this.now = options.now ?? (() => Date.now());
-    this.schemaVersion = options.schemaVersion ?? DEFAULTS.schemaVersion;
-    this.leaseTtlMs = options.leaseTtlMs ?? DEFAULTS.leaseTtlMs;
-    this.presenceTtlMs = options.presenceTtlMs ?? DEFAULTS.presenceTtlMs;
-    this.requestIdRetentionMs =
-      options.requestIdRetentionMs ?? DEFAULTS.requestIdRetentionMs;
+    this.runtime = new RelayRuntime(options);
   }
 
-  /** Room を作る。すでにある場合は、何もしない。 */
-  createRoom(roomId: string): void {
+  /** Room を作る。すでにある場合は、何もしない。`tenantId` を分けると物理分離される。 */
+  createRoom(roomId: string, options: CreateRoomOptions = {}): void {
     const id = requireString(roomId, "roomId");
-    if (this.rooms.has(id)) {
-      return;
-    }
-    this.rooms.set(id, {
-      controlSeq: 0,
-      control: { sendFilter: { mode: "NONE" }, holderId: null },
-      leaseExpiresAt: null,
-      eventSeq: 0,
-      events: new Map(),
-      presence: new Map(),
-      connections: new Map(),
-      responses: new Map(),
-    });
+    const tenantId =
+      options.tenantId !== undefined
+        ? requireString(options.tenantId, "tenantId")
+        : undefined;
+    this.store.createRoom({ tenantId, roomId: id });
   }
 
-  /**
-   * 期限を過ぎた lease を解放し（DD V-09）、期限が切れた presence を削除する。
-   * 期限切れの presence は、もともとオフラインと判定されるので、削除しても、
-   * 判定の結果は変わらない。
-   */
+  /** 期限を過ぎた lease を解放し（DD V-09）、期限が切れた presence を削除する。 */
   tick(): void {
-    const now = this.now();
-    for (const room of this.rooms.values()) {
-      this.expireLease(room);
-      for (const [targetId, expiresAt] of room.presence) {
-        if (expiresAt <= now) {
-          room.presence.delete(targetId);
-        }
+    const now = this.runtime.now();
+    for (const key of this.store.listExpiredLeaseRooms(now)) {
+      const state = this.store.getRoom(key);
+      if (state !== undefined) {
+        this.expireLease(key, state, now);
       }
     }
+    this.runtime.purgeExpiredPresence(now);
   }
 
-  /** 次に、lease が期限切れになる時刻（ミリ秒）。なければ null。 */
+  /** 次に lease が期限切れになる時刻（ミリ秒）。なければ null。 */
   nextExpiry(): number | null {
-    let next: number | null = null;
-    for (const room of this.rooms.values()) {
-      const at = room.leaseExpiresAt;
-      if (at !== null && (next === null || at < next)) {
-        next = at;
-      }
-    }
-    return next;
+    return this.store.nextLeaseExpiry();
   }
 
   /** IF-001: 制御状態の取得。 */
@@ -125,10 +60,26 @@ export class RelayCore {
     roomId: string,
     request: { targetId: string },
     env: Envelope,
+    context?: RelayRequestContext,
   ): ControlSnapshot {
-    const room = this.prepare(roomId, env);
-    requireString(request.targetId, "targetId");
-    return { controlSeq: room.controlSeq, control: room.control };
+    return this.runtime.runSyncWithAudit(
+      "getControl",
+      roomId,
+      env,
+      context,
+      {
+        targetId:
+          typeof request.targetId === "string" ? request.targetId : undefined,
+      },
+      () => {
+        this.runtime.checkEnvelope(env);
+        const targetId = requireString(request.targetId, "targetId");
+        const { state } = this.prepareRoom("getControl", roomId, context, {
+          targetId,
+        });
+        return { controlSeq: state.controlSeq, control: state.control };
+      },
+    );
   }
 
   /** IF-002: イベントの送信。 */
@@ -136,60 +87,82 @@ export class RelayCore {
     roomId: string,
     request: { targetId: string; controlSeq: number; events: unknown },
     env: Envelope,
+    context?: RelayRequestContext,
   ): { accepted: AcceptedEvent[] } {
-    const room = this.prepare(roomId, env);
-    const targetId = requireString(request.targetId, "targetId");
-    const controlSeq = requireSeq(request.controlSeq, "controlSeq");
-    if (!Array.isArray(request.events) || request.events.length === 0) {
-      throw new RelayError(
-        "INVALID_MESSAGE",
-        "events must be a non-empty array",
-      );
-    }
-    const incoming = request.events.map((item: unknown) => {
-      if (!isRecord(item) || !isRecord(item.payload)) {
-        throw new RelayError(
-          "INVALID_MESSAGE",
-          "each event needs eventId and payload",
-        );
-      }
-      return requireString(item.eventId, "eventId");
-    });
+    return this.runtime.runSyncWithAudit(
+      "pushEvents",
+      roomId,
+      env,
+      context,
+      {
+        targetId:
+          typeof request.targetId === "string" ? request.targetId : undefined,
+      },
+      () => {
+        this.runtime.checkEnvelope(env);
+        const targetId = requireString(request.targetId, "targetId");
+        const { controlSeq, events } = this.runtime.parseIncomingEvents(request);
+        const { key, state } = this.prepareRoom("pushEvents", roomId, context, {
+          targetId,
+        });
 
-    // controlSeq は、サーバーの最新値と一致すること（IF §4.2.1）。
-    if (controlSeq > room.controlSeq) {
-      throw new RelayError(
-        "INVALID_MESSAGE",
-        "controlSeq is newer than the server's",
-      );
-    }
-    if (controlSeq < room.controlSeq) {
-      throw new RelayError(
-        "STALE_CONTROL_SEQ",
-        "controlSeq is stale",
-        room.controlSeq,
-      );
-    }
+        if (controlSeq > state.controlSeq) {
+          throw new RelayError(
+            "INVALID_MESSAGE",
+            "controlSeq is newer than the server's",
+          );
+        }
+        if (controlSeq < state.controlSeq) {
+          throw new RelayError(
+            "STALE_CONTROL_SEQ",
+            "controlSeq is stale",
+            state.controlSeq,
+          );
+        }
 
-    const accepted: AcceptedEvent[] = [];
-    let appended = false;
-    for (const eventId of incoming) {
-      const key = eventKey(targetId, eventId);
-      const known = room.events.get(key);
-      if (known !== undefined) {
-        // 同じ端末の同じ eventId の再送は、二重に追加しない（最初の eventSeq を返す）。
-        accepted.push({ eventId, eventSeq: known });
-        continue;
-      }
-      room.eventSeq += 1;
-      room.events.set(key, room.eventSeq);
-      accepted.push({ eventId, eventSeq: room.eventSeq });
-      appended = true;
-    }
-    if (appended) {
-      this.notify(room, "EVENTS_APPENDED", room.eventSeq);
-    }
-    return { accepted };
+        this.runtime.runInvariant(this.runtime.onValidatePushEvents, {
+          roomId: key.roomId,
+          tenantId: key.tenantId,
+          targetId,
+          controlSeq,
+          control: state.control,
+          events,
+          principal: context?.principal,
+        });
+
+        const result = this.store.appendEvents({
+          room: key,
+          expectedControlSeq: controlSeq,
+          targetId,
+          events,
+        });
+        if (!result.ok) {
+          if (result.reason === "ROOM_NOT_FOUND") {
+            throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
+          }
+          if (result.reason === "INVALID_CONTROL_SEQ") {
+            throw new RelayError(
+              "INVALID_MESSAGE",
+              "controlSeq is newer than the server's",
+            );
+          }
+          throw new RelayError(
+            "STALE_CONTROL_SEQ",
+            "controlSeq is stale",
+            result.currentControlSeq,
+          );
+        }
+        if (result.appended) {
+          this.runtime.notify(
+            key,
+            "EVENTS_APPENDED",
+            state.controlSeq,
+            result.latestEventSeq,
+          );
+        }
+        return { accepted: [...result.accepted] };
+      },
+    );
   }
 
   /** IF-003: 更新通知の接続。接続を閉じる関数を返す。 */
@@ -198,25 +171,26 @@ export class RelayCore {
     request: { targetId: string },
     listener: NotificationListener,
     env: Envelope,
+    context?: RelayRequestContext,
   ): () => void {
-    const room = this.prepare(roomId, env);
-    const targetId = requireString(request.targetId, "targetId");
-    let listeners = room.connections.get(targetId);
-    if (listeners === undefined) {
-      listeners = new Set();
-      room.connections.set(targetId, listeners);
-    }
-    listeners.add(listener);
-    return () => {
-      const current = room.connections.get(targetId);
-      if (current === undefined) {
-        return;
-      }
-      current.delete(listener);
-      if (current.size === 0) {
-        room.connections.delete(targetId);
-      }
-    };
+    return this.runtime.runSyncWithAudit(
+      "connect",
+      roomId,
+      env,
+      context,
+      {
+        targetId:
+          typeof request.targetId === "string" ? request.targetId : undefined,
+      },
+      () => {
+        this.runtime.checkEnvelope(env);
+        const targetId = requireString(request.targetId, "targetId");
+        const { key } = this.prepareRoom("connect", roomId, context, {
+          targetId,
+        });
+        return this.runtime.addConnection(key, targetId, listener);
+      },
+    );
   }
 
   /** IF-004: presence heartbeat。更新通知の接続がなくても、受け付ける。 */
@@ -224,202 +198,249 @@ export class RelayCore {
     roomId: string,
     request: { targetId: string },
     env: Envelope,
+    context?: RelayRequestContext,
   ): void {
-    const room = this.prepare(roomId, env);
-    const targetId = requireString(request.targetId, "targetId");
-    room.presence.set(targetId, this.now() + this.presenceTtlMs);
+    this.runtime.runSyncWithAudit(
+      "presence",
+      roomId,
+      env,
+      context,
+      {
+        targetId:
+          typeof request.targetId === "string" ? request.targetId : undefined,
+      },
+      () => {
+        this.runtime.checkEnvelope(env);
+        const targetId = requireString(request.targetId, "targetId");
+        const { key } = this.prepareRoom("presence", roomId, context, {
+          targetId,
+        });
+        this.runtime.recordPresence(key, targetId, this.runtime.now());
+      },
+    );
   }
 
-  /**
-   * IF-005: lease の取得・更新・解放。`controlSeq` を発行するのは、保持者が
-   * 実際に変わったときだけ（取得、解放、期限切れ）。RENEW と、同じ操作者の
-   * ACQUIRE では発行しない（DD §3.2）。
-   */
+  /** IF-005: lease の取得・更新・解放。 */
   lease(
     roomId: string,
     request: { operatorId: string; action: string },
     env: Envelope,
+    context?: RelayRequestContext,
   ): LeaseResult {
-    const room = this.prepare(roomId, env);
-    const operatorId = requireString(request.operatorId, "operatorId");
-    const action = parseLeaseAction(request.action);
-    const holder = room.control.holderId;
+    return this.runtime.runSyncWithAudit(
+      "lease",
+      roomId,
+      env,
+      context,
+      {
+        operatorId:
+          typeof request.operatorId === "string"
+            ? request.operatorId
+            : undefined,
+      },
+      () => {
+        this.runtime.checkEnvelope(env);
+        const operatorId = requireString(request.operatorId, "operatorId");
+        const action = parseLeaseAction(request.action);
+        const { key, state } = this.prepareRoom("lease", roomId, context, {
+          operatorId,
+          action,
+        });
+        const now = this.runtime.now();
+        const plan = this.runtime.computeLeaseTransition(
+          state,
+          operatorId,
+          action,
+          now,
+        );
+        this.runtime.runInvariant(this.runtime.onValidateLease, {
+          roomId: key.roomId,
+          tenantId: key.tenantId,
+          operatorId,
+          action,
+          currentControl: state.control,
+          controlSeq: state.controlSeq,
+          principal: context?.principal,
+        });
 
-    switch (action) {
-      case "ACQUIRE":
-        if (holder === null) {
-          room.control = { ...room.control, holderId: operatorId };
-          this.extendLease(room);
-          this.bump(room);
-          this.notify(room, "CONTROL_UPDATED");
-        } else if (holder === operatorId) {
-          this.extendLease(room);
-        } else {
-          throw new RelayError(
-            "LOCK_HELD_BY_OTHER",
-            "the lease is held by another operator",
-          );
+        const commit = this.store.commitControl({
+          room: key,
+          expectedControlSeq: state.controlSeq,
+          expectedHolderId: state.control.holderId,
+          expectedLeaseExpiresAt: state.leaseExpiresAt,
+          nextControlSeq: plan.nextControlSeq,
+          nextControl: plan.nextControl,
+          nextLeaseExpiresAt: plan.nextLeaseExpiresAt,
+          now,
+        });
+        if (!commit.ok) {
+          if (commit.reason === "ROOM_NOT_FOUND") {
+            throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
+          }
+          throw new Error("unexpected lease store conflict");
         }
-        break;
-      case "RENEW":
-        this.assertHolder(room, operatorId);
-        this.extendLease(room);
-        break;
-      case "RELEASE":
-        this.assertHolder(room, operatorId);
-        this.clearHolder(room);
-        this.bump(room);
-        this.notify(room, "CONTROL_UPDATED");
-        break;
-      default: {
-        // action を追加したのに、ここを更新し忘れると、型検査で失敗する。
-        const unreachable: never = action;
-        return unreachable;
-      }
-    }
-    return {
-      holderId: room.control.holderId,
-      controlSeq: room.controlSeq,
-    };
+        if (plan.seqBumped) {
+          this.runtime.notify(key, "CONTROL_UPDATED", plan.nextControlSeq);
+        }
+        return {
+          holderId: plan.nextControl.holderId,
+          controlSeq: plan.nextControlSeq,
+        };
+      },
+    );
   }
 
-  /**
-   * IF-006: 送信対象フィルタの変更。処理の順序は、共通項目の検証（F-008）、
-   * ロックの検証（F-006）、オンライン判定（F-007）、`controlSeq` の発行（F-005）。
-   * 同じ requestId の再送は、二重に適用せず、最初の応答を返す（DD V-08）。
-   */
+  /** IF-006: 送信対象フィルタの変更。 */
   changeControl(
     roomId: string,
     request: { operatorId: string; targetId: string; sendFilter: unknown },
     env: Envelope,
+    context?: RelayRequestContext,
   ): { controlSeq: number } {
-    const room = this.prepare(roomId, env);
-    const requestId = requireString(env.requestId, "requestId");
-    const operatorId = requireString(request.operatorId, "operatorId");
-    const targetId = requireString(request.targetId, "targetId");
-    const sendFilter = parseSendFilter(request.sendFilter);
+    return this.runtime.runSyncWithAudit(
+      "changeControl",
+      roomId,
+      env,
+      context,
+      {
+        operatorId:
+          typeof request.operatorId === "string"
+            ? request.operatorId
+            : undefined,
+        targetId:
+          typeof request.targetId === "string" ? request.targetId : undefined,
+      },
+      () => {
+        this.runtime.checkEnvelope(env);
+        const requestId = requireString(env.requestId, "requestId");
+        const operatorId = requireString(request.operatorId, "operatorId");
+        const targetId = requireString(request.targetId, "targetId");
+        const sendFilter = parseSendFilter(request.sendFilter);
 
-    const now = this.now();
-    this.purgeResponses(room, now);
-    const cached = room.responses.get(requestId);
-    if (cached !== undefined) {
-      return { controlSeq: cached.controlSeq };
-    }
+        const { key, state } = this.prepareRoom(
+          "changeControl",
+          roomId,
+          context,
+          { operatorId, targetId },
+        );
 
-    this.assertHolder(room, operatorId);
-    if (!this.isOnline(room, targetId, now)) {
-      throw new RelayError("TARGET_OFFLINE", "the target is offline");
-    }
+        const now = this.runtime.now();
+        const cached = this.store.getControlResponse({
+          room: key,
+          requestId,
+          now,
+        });
+        if (cached !== undefined) {
+          return { controlSeq: cached };
+        }
 
-    room.control = { ...room.control, sendFilter };
-    const controlSeq = this.bump(room);
-    room.responses.set(requestId, {
-      controlSeq,
-      expiresAt: now + this.requestIdRetentionMs,
-    });
-    this.notify(room, "CONTROL_UPDATED");
-    return { controlSeq };
+        this.runtime.assertHolder(state.control.holderId, operatorId);
+        if (!this.runtime.isOnline(key, targetId, now)) {
+          throw new RelayError("TARGET_OFFLINE", "the target is offline");
+        }
+
+        this.runtime.runInvariant(this.runtime.onValidateChangeControl, {
+          roomId: key.roomId,
+          tenantId: key.tenantId,
+          operatorId,
+          targetId,
+          sendFilter,
+          currentControl: state.control,
+          controlSeq: state.controlSeq,
+          principal: context?.principal,
+        });
+
+        const nextControlSeq = state.controlSeq + 1;
+        const commit = this.store.commitControl({
+          room: key,
+          expectedControlSeq: state.controlSeq,
+          expectedHolderId: state.control.holderId,
+          expectedLeaseExpiresAt: state.leaseExpiresAt,
+          nextControlSeq,
+          nextControl: { ...state.control, sendFilter },
+          nextLeaseExpiresAt: state.leaseExpiresAt,
+          idempotency: {
+            requestId,
+            expiresAt: now + this.runtime.requestIdRetentionMs,
+          },
+          now,
+        });
+        if (!commit.ok) {
+          if (commit.reason === "ROOM_NOT_FOUND") {
+            throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
+          }
+          throw new Error("unexpected control store conflict");
+        }
+        this.runtime.notify(key, "CONTROL_UPDATED", nextControlSeq);
+        return { controlSeq: nextControlSeq };
+      },
+    );
   }
 
-  // ---- 内部 ----
-
-  /** F-008（共通項目の検証）、Room の確認、lease の期限の確認。 */
-  private prepare(roomId: unknown, env: Envelope): RoomState {
-    if (
-      typeof env.schemaVersion !== "string" ||
-      env.schemaVersion.length === 0 ||
-      typeof env.requestId !== "string" ||
-      env.requestId.length === 0
-    ) {
-      throw new RelayError(
-        "INVALID_MESSAGE",
-        "schemaVersion and requestId are required",
-      );
-    }
-    if (env.schemaVersion !== this.schemaVersion) {
-      throw new RelayError(
-        "SCHEMA_VERSION_MISMATCH",
-        "schemaVersion does not match",
-      );
-    }
-    const room = this.rooms.get(requireString(roomId, "roomId"));
-    if (room === undefined) {
+  private prepareRoom(
+    operation: RelayOperation,
+    roomId: unknown,
+    context: RelayRequestContext | undefined,
+    actors: {
+      readonly targetId?: string;
+      readonly operatorId?: string;
+      readonly action?: LeaseAction;
+    } = {},
+  ): { readonly key: RoomKey; readonly state: PersistedRoomState } {
+    const id = requireString(roomId, "roomId");
+    const tenantId = this.runtime.resolveTenantId(context);
+    this.runtime.assertAuthorized({
+      operation,
+      roomId: id,
+      tenantId,
+      principal: context?.principal,
+      ...actors,
+    });
+    const key: RoomKey = { tenantId, roomId: id };
+    const rawState = this.store.getRoom(key);
+    if (rawState === undefined) {
       throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
     }
-    this.expireLease(room);
-    return room;
+    const state = this.expireLease(key, rawState, this.runtime.now());
+    return { key, state };
   }
 
-  /** F-006: 呼び出した操作者が、期限内の保持者であること。 */
-  private assertHolder(room: RoomState, operatorId: string): void {
-    if (room.control.holderId !== operatorId) {
-      throw new RelayError("LOCK_NOT_HELD", "the lease is not held");
-    }
-  }
-
-  /** F-007: 更新通知の接続があり、かつ presence の期限が切れていない。 */
-  private isOnline(room: RoomState, targetId: string, now: number): boolean {
-    const connected = (room.connections.get(targetId)?.size ?? 0) > 0;
-    const expiresAt = room.presence.get(targetId);
-    return connected && expiresAt !== undefined && expiresAt > now;
-  }
-
-  private expireLease(room: RoomState): void {
+  private expireLease(
+    key: RoomKey,
+    state: PersistedRoomState,
+    now: number,
+  ): PersistedRoomState {
     if (
-      room.control.holderId !== null &&
-      room.leaseExpiresAt !== null &&
-      this.now() >= room.leaseExpiresAt
+      state.control.holderId === null ||
+      state.leaseExpiresAt === null ||
+      now < state.leaseExpiresAt
     ) {
-      this.clearHolder(room);
-      this.bump(room);
-      this.notify(room, "CONTROL_UPDATED");
+      return state;
     }
-  }
-
-  private extendLease(room: RoomState): void {
-    room.leaseExpiresAt = this.now() + this.leaseTtlMs;
-  }
-
-  private clearHolder(room: RoomState): void {
-    room.control = { ...room.control, holderId: null };
-    room.leaseExpiresAt = null;
-  }
-
-  private purgeResponses(room: RoomState, now: number): void {
-    for (const [requestId, entry] of room.responses) {
-      if (entry.expiresAt <= now) {
-        room.responses.delete(requestId);
+    const nextControlSeq = state.controlSeq + 1;
+    const nextControl = { ...state.control, holderId: null };
+    const commit = this.store.commitControl({
+      room: key,
+      expectedControlSeq: state.controlSeq,
+      expectedHolderId: state.control.holderId,
+      expectedLeaseExpiresAt: state.leaseExpiresAt,
+      nextControlSeq,
+      nextControl,
+      nextLeaseExpiresAt: null,
+      now,
+    });
+    if (!commit.ok) {
+      if (commit.reason === "ROOM_NOT_FOUND") {
+        throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
       }
+      throw new Error("unexpected lease expiry store conflict");
     }
-  }
-
-  /** F-005: controlSeq を、1 増やして発行する。 */
-  private bump(room: RoomState): number {
-    room.controlSeq += 1;
-    return room.controlSeq;
-  }
-
-  private notify(
-    room: RoomState,
-    type: NotificationType,
-    eventSeq?: number,
-  ): void {
-    const notification: Notification = {
-      schemaVersion: this.schemaVersion,
-      type,
-      controlSeq: room.controlSeq,
-      ...(eventSeq !== undefined ? { eventSeq } : {}),
+    this.runtime.notify(key, "CONTROL_UPDATED", nextControlSeq);
+    return {
+      controlSeq: nextControlSeq,
+      control: nextControl,
+      leaseExpiresAt: null,
+      eventSeq: state.eventSeq,
     };
-    for (const listeners of room.connections.values()) {
-      for (const listener of listeners) {
-        // 状態の更新は済んでいるので、listener の失敗を、呼び出し元に返さない。
-        // 他の listener への通知は、続ける。
-        try {
-          listener(notification);
-        } catch (error) {
-          this.onListenerError(error);
-        }
-      }
-    }
   }
 }
