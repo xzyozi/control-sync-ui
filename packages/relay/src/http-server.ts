@@ -1,9 +1,9 @@
 import {
+  type RelayHandlerTarget,
   type RelayHttpOptions,
   createRelayHandler,
 } from "./http-handler.js";
 import type { CreateServerFn } from "./node-types.js";
-import type { RelayCore } from "./relay-core.js";
 import { isRecord } from "./validation.js";
 
 export interface RelayServerOptions extends RelayHttpOptions {
@@ -36,7 +36,7 @@ async function resolveCreateServer(): Promise<CreateServerFn> {
  * 停止時は開いている SSE 接続と lease タイマーを片付けてからサーバーを閉じる。
  */
 export async function startRelayServer(
-  relay: RelayCore,
+  relay: RelayHandlerTarget,
   options: RelayServerOptions = {},
 ): Promise<RelayServer> {
   const host = options.host ?? "127.0.0.1";
