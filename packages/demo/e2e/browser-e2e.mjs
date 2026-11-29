@@ -595,7 +595,7 @@ async function main() {
       { waitUntil: "domcontentloaded" },
     );
 
-    await waitForText(authTargetPage, "sync-state", "Online");
+    await waitForText(authTargetPage, "sync-state", "Ready");
     await waitForText(authOpPage, "target-online", "ONLINE");
 
     await authOpPage.getByTestId("btn-acquire").click();
@@ -607,8 +607,7 @@ async function main() {
 
     await authTargetPage.getByTestId("input-event-amount").fill("25");
     await authTargetPage.getByTestId("btn-add-event").click();
-    await waitForText(authTargetPage, "outbox-pending-count", "0");
-    await authOpPage.getByTestId("btn-refresh-summary").click();
+    await waitForText(authTargetPage, "pending-count", "0");
     await waitForText(authOpPage, "server-event-count", "1");
 
     // operatorId なりすましは FORBIDDEN (403)、別テナントの同名 Room 参照はテナント物理分離により ROOM_NOT_FOUND (404) で拒否されること。
