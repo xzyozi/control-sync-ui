@@ -18,6 +18,7 @@ declare function fetch(
   text(): Promise<string>;
   json(): Promise<unknown>;
 }>;
+declare function setTimeout(callback: () => void, ms: number): unknown;
 
 const servers: RelayServer[] = [];
 
