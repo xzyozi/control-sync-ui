@@ -182,6 +182,10 @@ const syncRelay = new RelayCore({ schemaVersion: "1" });
 syncRelay.createRoom("room-1");
 
 // B. ストア差し替え可能な非同期版（外部 DB / DAO ブリッジ接続向け）
+// 前提:
+// 1. presence と SSE connections はプロセス内メモリ保持のため単一リレープロセス運用を前提とする。
+// 2. RelayStorePort.commitControl（expectedControlSeq / expectedHolderId / expectedLeaseExpiresAt 検査）
+//    および appendEvents はストア側で原子的に実行すること。
 const customStore: RelayStorePort = new InMemoryRelayStore(); // 任意の非同期ストアに差し替え可能
 const relay = new AsyncRelayCore({
   store: customStore,

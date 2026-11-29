@@ -263,15 +263,22 @@ export class RelayCore {
           principal: context?.principal,
         });
 
-        this.store.commitControl({
+        const commit = this.store.commitControl({
           room: key,
           expectedControlSeq: state.controlSeq,
           expectedHolderId: state.control.holderId,
+          expectedLeaseExpiresAt: state.leaseExpiresAt,
           nextControlSeq: plan.nextControlSeq,
           nextControl: plan.nextControl,
           nextLeaseExpiresAt: plan.nextLeaseExpiresAt,
           now,
         });
+        if (!commit.ok) {
+          if (commit.reason === "ROOM_NOT_FOUND") {
+            throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
+          }
+          throw new Error("unexpected lease store conflict");
+        }
         if (plan.seqBumped) {
           this.runtime.notify(key, "CONTROL_UPDATED", plan.nextControlSeq);
         }
@@ -344,10 +351,11 @@ export class RelayCore {
         });
 
         const nextControlSeq = state.controlSeq + 1;
-        this.store.commitControl({
+        const commit = this.store.commitControl({
           room: key,
           expectedControlSeq: state.controlSeq,
           expectedHolderId: state.control.holderId,
+          expectedLeaseExpiresAt: state.leaseExpiresAt,
           nextControlSeq,
           nextControl: { ...state.control, sendFilter },
           nextLeaseExpiresAt: state.leaseExpiresAt,
@@ -357,6 +365,12 @@ export class RelayCore {
           },
           now,
         });
+        if (!commit.ok) {
+          if (commit.reason === "ROOM_NOT_FOUND") {
+            throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
+          }
+          throw new Error("unexpected control store conflict");
+        }
         this.runtime.notify(key, "CONTROL_UPDATED", nextControlSeq);
         return { controlSeq: nextControlSeq };
       },
@@ -405,15 +419,22 @@ export class RelayCore {
     }
     const nextControlSeq = state.controlSeq + 1;
     const nextControl = { ...state.control, holderId: null };
-    this.store.commitControl({
+    const commit = this.store.commitControl({
       room: key,
       expectedControlSeq: state.controlSeq,
       expectedHolderId: state.control.holderId,
+      expectedLeaseExpiresAt: state.leaseExpiresAt,
       nextControlSeq,
       nextControl,
       nextLeaseExpiresAt: null,
       now,
     });
+    if (!commit.ok) {
+      if (commit.reason === "ROOM_NOT_FOUND") {
+        throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
+      }
+      throw new Error("unexpected lease expiry store conflict");
+    }
     this.runtime.notify(key, "CONTROL_UPDATED", nextControlSeq);
     return {
       controlSeq: nextControlSeq,

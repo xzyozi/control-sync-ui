@@ -20,6 +20,8 @@ import type {
 } from "./types.js";
 import { parseLeaseAction, parseSendFilter, requireString } from "./validation.js";
 
+const MAX_CAS_ATTEMPTS = 8;
+
 export interface AsyncRelayOptions extends RelayOptions {
   /** 永続化ストア（省略時は `InMemoryRelayStore`）。外部 DB / DAO ブリッジへ差し替え可能。 */
   readonly store?: RelayStorePort;
@@ -270,8 +272,9 @@ export class AsyncRelayCore {
         );
 
         let state = initialState;
-        for (let attempt = 0; attempt < 2; attempt += 1) {
+        for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
           const now = this.runtime.now();
+          state = await this.expireLease(key, state, now);
           const plan = this.runtime.computeLeaseTransition(
             state,
             operatorId,
@@ -292,6 +295,7 @@ export class AsyncRelayCore {
             room: key,
             expectedControlSeq: state.controlSeq,
             expectedHolderId: state.control.holderId,
+            expectedLeaseExpiresAt: state.leaseExpiresAt,
             nextControlSeq: plan.nextControlSeq,
             nextControl: plan.nextControl,
             nextLeaseExpiresAt: plan.nextLeaseExpiresAt,
@@ -313,13 +317,9 @@ export class AsyncRelayCore {
           if (refreshed === undefined) {
             throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
           }
-          state = await this.expireLease(key, refreshed, this.runtime.now());
+          state = refreshed;
         }
-        throw new RelayError(
-          "STALE_CONTROL_SEQ",
-          "lease state changed concurrently",
-          state.controlSeq,
-        );
+        throw new Error("lease concurrent modification retry limit exceeded");
       },
     );
   }
@@ -351,54 +351,62 @@ export class AsyncRelayCore {
         const targetId = requireString(request.targetId, "targetId");
         const sendFilter = parseSendFilter(request.sendFilter);
 
-        const { key, state } = await this.prepareRoom(
+        const { key, state: initialState } = await this.prepareRoom(
           "changeControl",
           roomId,
           context,
           { operatorId, targetId },
         );
 
-        const now = this.runtime.now();
-        const cached = await this.store.getControlResponse({
-          room: key,
-          requestId,
-          now,
-        });
-        if (cached !== undefined) {
-          return { controlSeq: cached };
-        }
+        let state = initialState;
+        for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
+          const now = this.runtime.now();
+          state = await this.expireLease(key, state, now);
 
-        this.runtime.assertHolder(state.control.holderId, operatorId);
-        if (!this.runtime.isOnline(key, targetId, now)) {
-          throw new RelayError("TARGET_OFFLINE", "the target is offline");
-        }
-
-        this.runtime.runInvariant(this.runtime.onValidateChangeControl, {
-          roomId: key.roomId,
-          tenantId: key.tenantId,
-          operatorId,
-          targetId,
-          sendFilter,
-          currentControl: state.control,
-          controlSeq: state.controlSeq,
-          principal: context?.principal,
-        });
-
-        const nextControlSeq = state.controlSeq + 1;
-        const commit = await this.store.commitControl({
-          room: key,
-          expectedControlSeq: state.controlSeq,
-          expectedHolderId: state.control.holderId,
-          nextControlSeq,
-          nextControl: { ...state.control, sendFilter },
-          nextLeaseExpiresAt: state.leaseExpiresAt,
-          idempotency: {
+          const cached = await this.store.getControlResponse({
+            room: key,
             requestId,
-            expiresAt: now + this.runtime.requestIdRetentionMs,
-          },
-          now,
-        });
-        if (!commit.ok) {
+            now,
+          });
+          if (cached !== undefined) {
+            return { controlSeq: cached };
+          }
+
+          this.runtime.assertHolder(state.control.holderId, operatorId);
+          if (!this.runtime.isOnline(key, targetId, now)) {
+            throw new RelayError("TARGET_OFFLINE", "the target is offline");
+          }
+
+          this.runtime.runInvariant(this.runtime.onValidateChangeControl, {
+            roomId: key.roomId,
+            tenantId: key.tenantId,
+            operatorId,
+            targetId,
+            sendFilter,
+            currentControl: state.control,
+            controlSeq: state.controlSeq,
+            principal: context?.principal,
+          });
+
+          const nextControlSeq = state.controlSeq + 1;
+          const commit = await this.store.commitControl({
+            room: key,
+            expectedControlSeq: state.controlSeq,
+            expectedHolderId: state.control.holderId,
+            expectedLeaseExpiresAt: state.leaseExpiresAt,
+            nextControlSeq,
+            nextControl: { ...state.control, sendFilter },
+            nextLeaseExpiresAt: state.leaseExpiresAt,
+            idempotency: {
+              requestId,
+              expiresAt: now + this.runtime.requestIdRetentionMs,
+            },
+            now,
+          });
+          if (commit.ok) {
+            this.runtime.notify(key, "CONTROL_UPDATED", nextControlSeq);
+            return { controlSeq: nextControlSeq };
+          }
           if (commit.reason === "ROOM_NOT_FOUND") {
             throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
           }
@@ -406,15 +414,9 @@ export class AsyncRelayCore {
           if (refreshed === undefined) {
             throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
           }
-          this.runtime.assertHolder(refreshed.control.holderId, operatorId);
-          throw new RelayError(
-            "STALE_CONTROL_SEQ",
-            "controlSeq changed concurrently",
-            refreshed.controlSeq,
-          );
+          state = refreshed;
         }
-        this.runtime.notify(key, "CONTROL_UPDATED", nextControlSeq);
-        return { controlSeq: nextControlSeq };
+        throw new Error("changeControl concurrent modification retry limit exceeded");
       },
     );
   }
@@ -449,40 +451,49 @@ export class AsyncRelayCore {
 
   private async expireLease(
     key: RoomKey,
-    state: PersistedRoomState,
-    now: number,
+    initialState: PersistedRoomState,
+    initialNow: number,
   ): Promise<PersistedRoomState> {
-    if (
-      state.control.holderId === null ||
-      state.leaseExpiresAt === null ||
-      now < state.leaseExpiresAt
-    ) {
-      return state;
+    let state = initialState;
+    for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
+      const now = attempt === 0 ? initialNow : this.runtime.now();
+      if (
+        state.control.holderId === null ||
+        state.leaseExpiresAt === null ||
+        now < state.leaseExpiresAt
+      ) {
+        return state;
+      }
+      const nextControlSeq = state.controlSeq + 1;
+      const nextControl = { ...state.control, holderId: null };
+      const commit = await this.store.commitControl({
+        room: key,
+        expectedControlSeq: state.controlSeq,
+        expectedHolderId: state.control.holderId,
+        expectedLeaseExpiresAt: state.leaseExpiresAt,
+        nextControlSeq,
+        nextControl,
+        nextLeaseExpiresAt: null,
+        now,
+      });
+      if (commit.ok) {
+        this.runtime.notify(key, "CONTROL_UPDATED", nextControlSeq);
+        return {
+          controlSeq: nextControlSeq,
+          control: nextControl,
+          leaseExpiresAt: null,
+          eventSeq: state.eventSeq,
+        };
+      }
+      if (commit.reason === "ROOM_NOT_FOUND") {
+        throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
+      }
+      const refreshed = await this.store.getRoom(key);
+      if (refreshed === undefined) {
+        throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
+      }
+      state = refreshed;
     }
-    const nextControlSeq = state.controlSeq + 1;
-    const nextControl = { ...state.control, holderId: null };
-    const commit = await this.store.commitControl({
-      room: key,
-      expectedControlSeq: state.controlSeq,
-      expectedHolderId: state.control.holderId,
-      nextControlSeq,
-      nextControl,
-      nextLeaseExpiresAt: null,
-      now,
-    });
-    if (commit.ok) {
-      this.runtime.notify(key, "CONTROL_UPDATED", nextControlSeq);
-      return {
-        controlSeq: nextControlSeq,
-        control: nextControl,
-        leaseExpiresAt: null,
-        eventSeq: state.eventSeq,
-      };
-    }
-    const refreshed = await this.store.getRoom(key);
-    if (refreshed === undefined) {
-      throw new RelayError("ROOM_NOT_FOUND", "the room does not exist");
-    }
-    return refreshed;
+    return state;
   }
 }

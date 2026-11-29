@@ -356,7 +356,7 @@ sequenceDiagram
 | TR-122 | F-001        | `createdAt` を省略した場合は、追記時の時刻が設定され、指定した場合は、その値が使われる。                                                                                                                                                                                                                                                                                   | 正常             | TC-122           |
 | TR-123 | F-002        | `controlSeq` が NaN、負の値、小数、無限大の場合は `RangeError` になり、状態は変更されず、その後も古い応答は反映されない。                                                                                                                                                                                                                                                  | 異常・境界       | TC-123           |
 | TR-124 | F-004        | `SyncEngine` が `UNAUTHORIZED`、`FORBIDDEN`、`INVARIANT_VIOLATION` を受けた場合、再試行せず対応する `StopReason` で `Stopped` になり、永続状態は変化しない。                                                                                                                                                                                                             | 認証・認可・停止 | TC-124           |
-| TR-125 | F-005、F-006 | `AsyncRelayCore` に差し替えた非同期 `RelayStorePort` 経由で、制御状態・lease・イベント重複排除および payload 永続化・CAS 競合処理が動作する。                                                                                                                                                                                                                         | 永続化差し替え   | TC-125           |
+| TR-125 | F-005、F-006 | `AsyncRelayCore` に差し替えた非同期 `RelayStorePort` 経由で、制御状態・lease・イベント重複排除および payload 永続化・`expectedLeaseExpiresAt` を含む CAS 競合再試行・SSE 途中切断ガード・タイマー障害復旧が動作する。 | 永続化差し替え   | TC-125           |
 
 ### 5.2 適用する品質ゲート
 

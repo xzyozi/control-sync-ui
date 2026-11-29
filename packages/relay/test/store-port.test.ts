@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   AsyncRelayCore,
+  type IncomingRequest,
   InMemoryRelayStore,
+  type RelayAuditEvent,
   RelayError,
   type RelayServer,
   type RelayStorePort,
   type RoomKey,
+  type ServerResponseLike,
+  createRelayHandler,
   startRelayServer,
 } from "../src/index";
 import { ALL_FILTER, FakeClock, env } from "./helpers";
@@ -19,6 +23,20 @@ declare function fetch(
   json(): Promise<unknown>;
 }>;
 declare function setTimeout(callback: () => void, ms: number): unknown;
+
+async function waitUntil(
+  predicate: () => Promise<boolean> | boolean,
+  timeoutMs = 2000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) {
+      return;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 15));
+  }
+  throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
+}
 
 const servers: RelayServer[] = [];
 
@@ -187,6 +205,16 @@ describe("RelayStorePort と AsyncRelayCore（外部ストア切り替え）", (
       { principal: principalTarget },
     );
     expect(push1.accepted).toEqual([{ eventId: "e1", eventSeq: 1 }]);
+    expect(received).toEqual([
+      { schemaVersion: "1", type: "CONTROL_UPDATED", controlSeq: 1 },
+      { schemaVersion: "1", type: "CONTROL_UPDATED", controlSeq: 2 },
+      {
+        schemaVersion: "1",
+        type: "EVENTS_APPENDED",
+        controlSeq: 2,
+        eventSeq: 1,
+      },
+    ]);
     expect(externalStore.persistedPayloads).toEqual([
       {
         room: { tenantId: "tenant-1", roomId: "room-a" },
@@ -253,8 +281,11 @@ describe("RelayStorePort と AsyncRelayCore（外部ストア切り替え）", (
     expect(acq.status).toBe(200);
     expect(await acq.json()).toEqual({ holderId: "op-1", controlSeq: 1 });
 
-    // 期限切れ後に別操作者が再取得できる。
-    await new Promise<void>((r) => setTimeout(r, 90));
+    // 期限切れ後に別操作者が再取得できる（高負荷でもフレークしないようポーリングで待機）。
+    await waitUntil(async () => {
+      const snap = await relay.getControl("room-a", { targetId: "t1" }, env());
+      return snap.control.holderId === null;
+    });
 
     const acq2 = await fetch(`${server.baseUrl}/rooms/room-a/lease`, {
       method: "POST",
@@ -271,6 +302,7 @@ describe("RelayStorePort と AsyncRelayCore（外部ストア切り替え）", (
 
   it("commitControl の CAS 競合（CONFLICT）時に正確なエラーへマッピングされる", async () => {
     const inner = new InMemoryRelayStore();
+    let injectedConflict = false;
     const conflictOnceStore: RelayStorePort = {
       createRoom: (r) => inner.createRoom(r),
       getRoom: (r) => inner.getRoom(r),
@@ -279,17 +311,22 @@ describe("RelayStorePort と AsyncRelayCore（外部ストア切り替え）", (
       listExpiredLeaseRooms: (n) => inner.listExpiredLeaseRooms(n),
       nextLeaseExpiry: () => inner.nextLeaseExpiry(),
       commitControl: (input) => {
-        // 別の並行操作が先に lease を解放したと仮定して競合を模擬する。
-        inner.commitControl({
-          room: input.room,
-          expectedControlSeq: 1,
-          expectedHolderId: "op-1",
-          nextControlSeq: 2,
-          nextControl: { sendFilter: { mode: "NONE" }, holderId: null },
-          nextLeaseExpiresAt: null,
-          now: input.now,
-        });
-        return { ok: false, reason: "CONFLICT" };
+        if (!injectedConflict) {
+          injectedConflict = true;
+          // 別の並行操作が先に lease を解放したと仮定して競合を模擬する。
+          inner.commitControl({
+            room: input.room,
+            expectedControlSeq: 1,
+            expectedHolderId: "op-1",
+            expectedLeaseExpiresAt: input.expectedLeaseExpiresAt,
+            nextControlSeq: 2,
+            nextControl: { sendFilter: { mode: "NONE" }, holderId: null },
+            nextLeaseExpiresAt: null,
+            now: input.now,
+          });
+          return { ok: false, reason: "CONFLICT" };
+        }
+        return inner.commitControl(input);
       },
     };
 
@@ -300,6 +337,7 @@ describe("RelayStorePort と AsyncRelayCore（外部ストア切り替え）", (
       room: { tenantId: undefined, roomId: "room-a" },
       expectedControlSeq: 0,
       expectedHolderId: null,
+      expectedLeaseExpiresAt: null,
       nextControlSeq: 1,
       nextControl: { sendFilter: { mode: "NONE" }, holderId: "op-1" },
       nextLeaseExpiresAt: Date.now() + 30_000,
@@ -317,5 +355,389 @@ describe("RelayStorePort と AsyncRelayCore（外部ストア切り替え）", (
         ),
       "LOCK_NOT_HELD",
     );
+  });
+
+  it("lease(RENEW) と tick() の競合でも有効な lease を誤解放しない（expectedLeaseExpiresAt CAS）", async () => {
+    const clock = new FakeClock();
+    const inner = new InMemoryRelayStore();
+    let hookGetRoomOnce = false;
+    const raceStore: RelayStorePort = {
+      createRoom: (r) => inner.createRoom(r),
+      getControlResponse: (p) => inner.getControlResponse(p),
+      appendEvents: (i) => inner.appendEvents(i),
+      listExpiredLeaseRooms: (n) => inner.listExpiredLeaseRooms(n),
+      nextLeaseExpiry: () => inner.nextLeaseExpiry(),
+      commitControl: (i) => inner.commitControl(i),
+      getRoom: async (r) => {
+        const snap = inner.getRoom(r);
+        if (hookGetRoomOnce && snap !== undefined) {
+          hookGetRoomOnce = false;
+          // tick() が期限切れ state を読んだ直後、commitControl の前に RENEW が成功した状態を模擬する。
+          inner.commitControl({
+            room: r,
+            expectedControlSeq: snap.controlSeq,
+            expectedHolderId: snap.control.holderId,
+            expectedLeaseExpiresAt: snap.leaseExpiresAt,
+            nextControlSeq: snap.controlSeq,
+            nextControl: snap.control,
+            nextLeaseExpiresAt: clock.now() + 30_000,
+            now: clock.now(),
+          });
+        }
+        return snap;
+      },
+    };
+
+    const relay = new AsyncRelayCore({
+      store: raceStore,
+      now: clock.now,
+      leaseTtlMs: 30_000,
+    });
+    await relay.createRoom("room-a");
+    await relay.lease(
+      "room-a",
+      { operatorId: "op-1", action: "ACQUIRE" },
+      env(),
+    );
+
+    clock.advance(30_000);
+    hookGetRoomOnce = true;
+    await relay.tick();
+
+    const snap = await relay.getControl("room-a", { targetId: "t1" }, env());
+    expect(snap.control.holderId).toBe("op-1");
+    expect(snap.controlSeq).toBe(1);
+    expect(await relay.nextExpiry()).toBe(clock.now() + 30_000);
+  });
+
+  it("lease(RENEW) と changeControl が競合しても TTL 延長が巻き戻らず再試行で成功する", async () => {
+    const clock = new FakeClock();
+    const inner = new InMemoryRelayStore();
+    let injectRenewOnFirstCommit = true;
+    const raceStore: RelayStorePort = {
+      createRoom: (r) => inner.createRoom(r),
+      getRoom: (r) => inner.getRoom(r),
+      getControlResponse: (p) => inner.getControlResponse(p),
+      appendEvents: (i) => inner.appendEvents(i),
+      listExpiredLeaseRooms: (n) => inner.listExpiredLeaseRooms(n),
+      nextLeaseExpiry: () => inner.nextLeaseExpiry(),
+      commitControl: (input) => {
+        if (injectRenewOnFirstCommit && input.idempotency !== undefined) {
+          injectRenewOnFirstCommit = false;
+          // changeControl が読んだ後・commit 前に RENEW が走った状態を模擬する。
+          inner.commitControl({
+            room: input.room,
+            expectedControlSeq: 1,
+            expectedHolderId: "op-1",
+            expectedLeaseExpiresAt: input.expectedLeaseExpiresAt,
+            nextControlSeq: 1,
+            nextControl: { sendFilter: { mode: "NONE" }, holderId: "op-1" },
+            nextLeaseExpiresAt: clock.now() + 30_000,
+            now: clock.now(),
+          });
+        }
+        return inner.commitControl(input);
+      },
+    };
+
+    const relay = new AsyncRelayCore({
+      store: raceStore,
+      now: clock.now,
+      leaseTtlMs: 30_000,
+    });
+    await relay.createRoom("room-a");
+    await relay.connect("room-a", { targetId: "t1" }, () => undefined, env());
+    await relay.presence("room-a", { targetId: "t1" }, env());
+    await relay.lease(
+      "room-a",
+      { operatorId: "op-1", action: "ACQUIRE" },
+      env(),
+    );
+
+    clock.advance(10_000);
+    const res = await relay.changeControl(
+      "room-a",
+      { operatorId: "op-1", targetId: "t1", sendFilter: ALL_FILTER },
+      env({ requestId: "req-lost-update" }),
+    );
+    expect(res.controlSeq).toBe(2);
+    // RENEW で延長された期限（clock.now() + 30_000）が保持されている。
+    expect(await relay.nextExpiry()).toBe(clock.now() + 30_000);
+  });
+
+  it("並行重複 requestId の changeControl は冪等応答を返し、競合中期限切れなら LOCK_NOT_HELD を返す", async () => {
+    const clock = new FakeClock();
+    const inner = new InMemoryRelayStore();
+    let releaseGate!: () => void;
+    let waitingCommits = 0;
+    const barrierStore: RelayStorePort = {
+      createRoom: (r) => inner.createRoom(r),
+      getRoom: (r) => inner.getRoom(r),
+      getControlResponse: (p) => inner.getControlResponse(p),
+      appendEvents: (i) => inner.appendEvents(i),
+      listExpiredLeaseRooms: (n) => inner.listExpiredLeaseRooms(n),
+      nextLeaseExpiry: () => inner.nextLeaseExpiry(),
+      commitControl: async (input) => {
+        if (input.idempotency?.requestId === "dup-req" && waitingCommits < 2) {
+          waitingCommits += 1;
+          if (waitingCommits === 1) {
+            await new Promise<void>((resolve) => {
+              releaseGate = resolve;
+            });
+          } else {
+            releaseGate();
+          }
+        }
+        return inner.commitControl(input);
+      },
+    };
+
+    const relay = new AsyncRelayCore({
+      store: barrierStore,
+      now: clock.now,
+      leaseTtlMs: 30_000,
+    });
+    await relay.createRoom("room-a");
+    await relay.connect("room-a", { targetId: "t1" }, () => undefined, env());
+    await relay.presence("room-a", { targetId: "t1" }, env());
+    await relay.lease(
+      "room-a",
+      { operatorId: "op-1", action: "ACQUIRE" },
+      env(),
+    );
+
+    const [r1, r2] = await Promise.all([
+      relay.changeControl(
+        "room-a",
+        { operatorId: "op-1", targetId: "t1", sendFilter: ALL_FILTER },
+        env({ requestId: "dup-req" }),
+      ),
+      relay.changeControl(
+        "room-a",
+        { operatorId: "op-1", targetId: "t1", sendFilter: ALL_FILTER },
+        env({ requestId: "dup-req" }),
+      ),
+    ]);
+    expect(r1.controlSeq).toBe(2);
+    expect(r2.controlSeq).toBe(2);
+
+    // 競合中に lease が期限切れしていた場合は STALE_CONTROL_SEQ ではなく LOCK_NOT_HELD を返す。
+    const inner2 = new InMemoryRelayStore();
+    let expireDuringCommit = true;
+    const expireRaceStore: RelayStorePort = {
+      createRoom: (r) => inner2.createRoom(r),
+      getRoom: (r) => inner2.getRoom(r),
+      getControlResponse: (p) => inner2.getControlResponse(p),
+      appendEvents: (i) => inner2.appendEvents(i),
+      listExpiredLeaseRooms: (n) => inner2.listExpiredLeaseRooms(n),
+      nextLeaseExpiry: () => inner2.nextLeaseExpiry(),
+      commitControl: (input) => {
+        if (expireDuringCommit && input.idempotency !== undefined) {
+          expireDuringCommit = false;
+          clock.advance(30_000);
+          return { ok: false, reason: "CONFLICT" };
+        }
+        return inner2.commitControl(input);
+      },
+    };
+    const relay2 = new AsyncRelayCore({
+      store: expireRaceStore,
+      now: clock.now,
+      leaseTtlMs: 30_000,
+    });
+    await relay2.createRoom("room-a");
+    await relay2.connect("room-a", { targetId: "t1" }, () => undefined, env());
+    await relay2.presence("room-a", { targetId: "t1" }, env());
+    await relay2.lease(
+      "room-a",
+      { operatorId: "op-1", action: "ACQUIRE" },
+      env(),
+    );
+    await expectRelayErrorCode(
+      () =>
+        relay2.changeControl(
+          "room-a",
+          { operatorId: "op-1", targetId: "t1", sendFilter: ALL_FILTER },
+          env({ requestId: "req-expired" }),
+        ),
+      "LOCK_NOT_HELD",
+    );
+  });
+
+  it("AsyncRelayCore.lease の CAS 再試行・pushEvents の STALE_CONTROL_SEQ・onAudit が動作する", async () => {
+    const clock = new FakeClock();
+    const inner = new InMemoryRelayStore();
+    const audits: RelayAuditEvent[] = [];
+    let expireBeforeAcquireCommit = true;
+    const store: RelayStorePort = {
+      createRoom: (r) => inner.createRoom(r),
+      getRoom: (r) => inner.getRoom(r),
+      getControlResponse: (p) => inner.getControlResponse(p),
+      appendEvents: (i) => inner.appendEvents(i),
+      listExpiredLeaseRooms: (n) => inner.listExpiredLeaseRooms(n),
+      nextLeaseExpiry: () => inner.nextLeaseExpiry(),
+      commitControl: (input) => {
+        if (
+          expireBeforeAcquireCommit &&
+          input.nextControl.holderId === "op-2"
+        ) {
+          expireBeforeAcquireCommit = false;
+          clock.advance(30_000);
+          return { ok: false, reason: "CONFLICT" };
+        }
+        return inner.commitControl(input);
+      },
+    };
+
+    const relay = new AsyncRelayCore({
+      store,
+      now: clock.now,
+      leaseTtlMs: 30_000,
+      onAudit: (ev) => audits.push(ev),
+    });
+    await relay.createRoom("room-a");
+    await relay.lease(
+      "room-a",
+      { operatorId: "op-1", action: "ACQUIRE" },
+      env(),
+    );
+    // 競合で期限切れが起きても CAS 再試行で op-2 が ACQUIRE を完了できる（controlSeq: 1 -> 2(解放) -> 3(取得)）。
+    // テストでは op-1 の期限切れ時刻ちょうどまで進めた直後に op-2 が呼ばれる前提にするため、先に 30_000ms の境界にいない初回呼び出しで CONFLICT させる。
+    // ただし初回 prepareRoom の時点で期限未到来なので op-2 は一旦 LOCK_HELD_BY_OTHER になるのを避けるため、op-1 解放後の並行取得を模擬する。
+    await relay.lease(
+      "room-a",
+      { operatorId: "op-1", action: "RELEASE" },
+      env(),
+    );
+    const acq2 = await relay.lease(
+      "room-a",
+      { operatorId: "op-2", action: "ACQUIRE" },
+      env(),
+    );
+    expect(acq2).toEqual({ holderId: "op-2", controlSeq: 3 });
+
+    // pushEvents で古い controlSeq を送ると STALE_CONTROL_SEQ(3) になり監査に DENIED が記録される。
+    const staleErr = await expectRelayErrorCode(
+      () =>
+        relay.pushEvents(
+          "room-a",
+          {
+            targetId: "t1",
+            controlSeq: 1,
+            events: [{ eventId: "e1", payload: { type: "x" } }],
+          },
+          env({ requestId: "req-stale" }),
+        ),
+      "STALE_CONTROL_SEQ",
+    );
+    expect(staleErr.controlSeq).toBe(3);
+    expect(audits.at(-1)).toMatchObject({
+      operation: "pushEvents",
+      requestId: "req-stale",
+      outcome: "DENIED",
+      errorCode: "STALE_CONTROL_SEQ",
+    });
+  });
+
+  it("openSseStream の非同期 connect() 中に切断されてもリスナーがリークせず、タイマー障害からも復旧する", async () => {
+    const inner = new InMemoryRelayStore();
+    const relay = new AsyncRelayCore({ store: inner, leaseTtlMs: 40 });
+    await relay.createRoom("room-a");
+
+    let releaseConnect!: () => void;
+    const origConnect = relay.connect.bind(relay);
+    let blockConnect = true;
+    relay.connect = async (...args) => {
+      if (blockConnect) {
+        blockConnect = false;
+        await new Promise<void>((resolve) => {
+          releaseConnect = resolve;
+        });
+      }
+      return origConnect(...args);
+    };
+
+    let failNextExpiryOnce = true;
+    const origNextExpiry = relay.nextExpiry.bind(relay);
+    relay.nextExpiry = async () => {
+      if (failNextExpiryOnce) {
+        failNextExpiryOnce = false;
+        throw new Error("transient store outage");
+      }
+      return origNextExpiry();
+    };
+
+    const internalErrors: unknown[] = [];
+    const controller = createRelayHandler(relay, {
+      expiryRetryDelayMs: 15,
+      onInternalError: (e) => internalErrors.push(e),
+    });
+
+    const resListeners = new Map<string, ((...args: unknown[]) => void)[]>();
+    const res: ServerResponseLike = {
+      statusCode: 200,
+      writableEnded: false,
+      setHeader: () => undefined,
+      write: () => true,
+      end: () => undefined,
+      on: (event, listener) => {
+        const list = resListeners.get(event) ?? [];
+        list.push(listener);
+        resListeners.set(event, list);
+        return res;
+      },
+      removeListener: (event, listener) => {
+        const list = resListeners.get(event);
+        if (list !== undefined) {
+          resListeners.set(
+            event,
+            list.filter((l) => l !== listener),
+          );
+        }
+        return res;
+      },
+    };
+    const sseReq: IncomingRequest = {
+      method: "GET",
+      url: "/rooms/room-a/notifications?targetId=t1&schemaVersion=1&requestId=sse-abort",
+      headers: {},
+      on: () => sseReq,
+    };
+
+    controller.handler(sseReq, res);
+    await waitUntil(() => typeof releaseConnect === "function");
+    // await connect() 中にクライアントが切断する。
+    for (const fn of [...(resListeners.get("close") ?? [])]) {
+      fn();
+    }
+    releaseConnect();
+    await new Promise<void>((r) => setTimeout(r, 20));
+
+    expect(controller.activeStreamCount()).toBe(0);
+    // 接続がリークしていないため、presence があっても TARGET_OFFLINE になる。
+    await relay.presence("room-a", { targetId: "t1" }, env());
+    await relay.lease(
+      "room-a",
+      { operatorId: "op-1", action: "ACQUIRE" },
+      env(),
+    );
+    await expectRelayErrorCode(
+      () =>
+        relay.changeControl(
+          "room-a",
+          { operatorId: "op-1", targetId: "t1", sendFilter: ALL_FILTER },
+          env(),
+        ),
+      "TARGET_OFFLINE",
+    );
+
+    // nextExpiry() が 1 回失敗してもバックオフ後に復旧し、lease 期限切れが自動解放される。
+    controller.scheduleLeaseExpiry();
+    await waitUntil(async () => {
+      const snap = await relay.getControl("room-a", { targetId: "t1" }, env());
+      return snap.control.holderId === null;
+    });
+    expect(internalErrors).toHaveLength(1);
+    controller.close();
   });
 });

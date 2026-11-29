@@ -76,6 +76,7 @@ declare function setTimeout(callback: () => void, ms: number): unknown;
 declare function clearTimeout(handle: unknown): void;
 
 const DEFAULT_MAX_BODY_BYTES = 1_048_576;
+const DEFAULT_EXPIRY_RETRY_DELAY_MS = 1_000;
 const ROOM_ROUTE_RE =
   /^\/rooms\/([^/]+)\/(control|events|notifications|presence|lease)$/;
 // HTTP ヘッダー値として安全な可視 ASCII と半角スペースのみを許可する（CR/LF や非 ASCII で ERR_INVALID_CHAR を防ぐ）。
@@ -117,6 +118,8 @@ export interface RelayHttpOptions {
   readonly allowCredentials?: boolean;
   /** 認証フック（#8）。省略時は認証なし（v0.1 互換）。 */
   readonly authenticate?: RelayAuthenticator;
+  /** `tick()` / `nextExpiry()` の一時失敗時にタイマーを再試行するまでの待機時間（既定 1000ms）。 */
+  readonly expiryRetryDelayMs?: number;
   /** 想定外の内部例外を処理する。既定は標準エラーへの出力。 */
   readonly onInternalError?: (error: unknown) => void;
 }
@@ -417,6 +420,8 @@ export function createRelayHandler(
   const corsOrigin = options.corsOrigin === undefined ? "*" : options.corsOrigin;
   const allowCredentials = options.allowCredentials ?? false;
   const authenticate = options.authenticate;
+  const expiryRetryDelayMs =
+    options.expiryRetryDelayMs ?? DEFAULT_EXPIRY_RETRY_DELAY_MS;
   const onInternalError =
     options.onInternalError ??
     ((error) => console.error("[relay] unexpected http error:", error));
@@ -431,6 +436,20 @@ export function createRelayHandler(
       clearTimeout(expiryTimer);
       expiryTimer = null;
     }
+  };
+
+  const scheduleRetry = (gen: number, error: unknown) => {
+    onInternalError(error);
+    if (closed || gen !== timerGeneration) {
+      return;
+    }
+    clearTimer();
+    expiryTimer = setTimeout(() => {
+      expiryTimer = null;
+      if (!closed && gen === timerGeneration) {
+        scheduleLeaseExpiry();
+      }
+    }, expiryRetryDelayMs);
   };
 
   const scheduleLeaseExpiry = () => {
@@ -449,27 +468,35 @@ export function createRelayHandler(
         if (closed || gen !== timerGeneration) {
           return;
         }
-        const ticked = relay.tick();
-        if (isPromiseLike<void>(ticked)) {
-          void ticked.then(
-            () => {
-              if (!closed && gen === timerGeneration) {
-                scheduleLeaseExpiry();
-              }
-            },
-            (err) => onInternalError(err),
-          );
-        } else {
-          scheduleLeaseExpiry();
+        try {
+          const ticked = relay.tick();
+          if (isPromiseLike<void>(ticked)) {
+            void ticked.then(
+              () => {
+                if (!closed && gen === timerGeneration) {
+                  scheduleLeaseExpiry();
+                }
+              },
+              (err) => scheduleRetry(gen, err),
+            );
+          } else {
+            scheduleLeaseExpiry();
+          }
+        } catch (err) {
+          scheduleRetry(gen, err);
         }
       }, delay);
     };
 
-    const rawNext = relay.nextExpiry();
-    if (isPromiseLike<number | null>(rawNext)) {
-      void rawNext.then(applyNext, (err) => onInternalError(err));
-    } else {
-      applyNext(rawNext);
+    try {
+      const rawNext = relay.nextExpiry();
+      if (isPromiseLike<number | null>(rawNext)) {
+        void rawNext.then(applyNext, (err) => scheduleRetry(gen, err));
+      } else {
+        applyNext(rawNext);
+      }
+    } catch (err) {
+      scheduleRetry(gen, err);
     }
   };
 
@@ -494,9 +521,19 @@ export function createRelayHandler(
     context: RelayRequestContext | undefined,
   ): Promise<void> => {
     let streamClosed = false;
+    let abortedBeforeOpen = false;
     let disconnectRelay: (() => void) | null = null;
 
+    const onEarlyAbort = () => {
+      abortedBeforeOpen = true;
+    };
+    const cleanupEarlyAbort = () => {
+      res.removeListener?.("close", onEarlyAbort);
+      res.removeListener?.("error", onEarlyAbort);
+    };
+
     const closeStream = () => {
+      cleanupEarlyAbort();
       if (streamClosed) {
         return;
       }
@@ -525,14 +562,27 @@ export function createRelayHandler(
       }
     };
 
-    // 共通項目・認可・Room・targetId の検証を先に行い、失敗時は通常の HTTP エラーを返す（IF §4.3.3）。
-    disconnectRelay = await relay.connect(
-      roomId,
-      { targetId },
-      listener,
-      env,
-      context,
-    );
+    // await 中の切断を検知できるよう、connect() より前に中断フラグを監視する。
+    res.on("close", onEarlyAbort);
+    res.on("error", onEarlyAbort);
+    try {
+      // 共通項目・認可・Room・targetId の検証を先に行い、失敗時は通常の HTTP エラーを返す（IF §4.3.3）。
+      disconnectRelay = await relay.connect(
+        roomId,
+        { targetId },
+        listener,
+        env,
+        context,
+      );
+    } catch (error) {
+      cleanupEarlyAbort();
+      throw error;
+    }
+    cleanupEarlyAbort();
+    if (abortedBeforeOpen || res.writableEnded) {
+      closeStream();
+      return;
+    }
     if (closed) {
       disconnectRelay();
       disconnectRelay = null;

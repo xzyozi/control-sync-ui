@@ -26,6 +26,7 @@ export interface CommitControlInput {
   readonly room: RoomKey;
   readonly expectedControlSeq: number;
   readonly expectedHolderId: string | null;
+  readonly expectedLeaseExpiresAt: number | null;
   readonly nextControlSeq: number;
   readonly nextControl: ControlState;
   readonly nextLeaseExpiresAt: number | null;
@@ -68,6 +69,12 @@ export type AppendEventsStoreResult =
  * `@csu/relay` の永続化差し替えポート（#6 / 外部 DB・DAO 接続用）。
  * SQLite / PostgreSQL / 外部 Python（`db-foundation-`）ブリッジ等の
  * 同期・非同期ストアをこのインターフェース経由で切り替えられる。
+ *
+ * 前提条件:
+ * - `presence` と SSE `connections` は `RelayRuntime` のプロセス内メモリで保持するため、
+ *   `AsyncRelayCore` + `RelayStorePort` は単一リレープロセス運用を前提とする。
+ * - `commitControl`（`expectedControlSeq`・`expectedHolderId`・`expectedLeaseExpiresAt` の CAS 検査）
+ *   および `appendEvents` は、ストア側で原子的に（単一トランザクション等で）実行すること。
  */
 export interface RelayStorePort {
   createRoom(room: RoomKey): MaybePromise<void>;
@@ -159,7 +166,8 @@ export class InMemoryRelayStore implements RelayStorePort {
     }
     if (
       record.controlSeq !== input.expectedControlSeq ||
-      record.control.holderId !== input.expectedHolderId
+      record.control.holderId !== input.expectedHolderId ||
+      record.leaseExpiresAt !== input.expectedLeaseExpiresAt
     ) {
       return { ok: false, reason: "CONFLICT" };
     }
