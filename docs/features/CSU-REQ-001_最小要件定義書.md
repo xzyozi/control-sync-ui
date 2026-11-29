@@ -170,7 +170,7 @@ v0.1 の対象外とする項目は、次の GitHub Issues で管理する。
 | OP-07 | 制御状態は Room 単位で1つ持つ。オンラインかどうかは `targetId` ごとに判定する。制御状態の変更は Room 全体に適用し、変更の要求の `targetId` の端末がオフラインなら拒否する。同じ Room の他の端末がオフラインでも拒否せず、それらは再接続時の Pull で最新の状態を受け取る。                                    | FR-02、FR-05。BD の D-06、IF/API仕様書 §4.1、§4.6                 |
 | OP-08 | `TransportPort` の HTTP と SSE の実装は、別パッケージ `transport-http`（`fetch` と `EventSource` の実装）に置く。`core` には置かない。2026-11-28 に確定。                                                                                                                                                    | CN-01。BD の C-006、C-010                                         |
 | OP-11 | パッケージは、npm ワークスペース（`packages/*`）で構成する（`core`、`storage-indexeddb`、`transport-http`、`relay`、`demo` の5つ）。ルートに共通設定（Biome、`tsconfig.base.json`、Vitest）を置く。パッケージは、実装する時点で追加する。2026-11-28 に確定。パッケージ間の依存の方向の検査は、OP-12 で扱う。 | CN-01。ENV §4.4                                                   |
-| OP-12 | パッケージ間の依存方向および `@csu/core`・`@csu/relay` の Zero-Dependency（および `@csu/core` のブラウザ API / `node:*` 非依存）は、依存方向検査スクリプト（`npm run check:deps`、CI の `ci-typescript.yml`）で機械的に検証する。2026-11-29 に確定。 | CN-01、CN-02。BD §2.2、ENV §4.4、§5                               |
+| OP-12 | パッケージ間の依存方向、宣言済み依存の整合、および `@csu/core`・`@csu/relay` の Zero-Dependency / `node:*` 非依存制約は、依存方向検査スクリプト（`npm run check:deps`、CI の `ci-typescript.yml`）で機械的に検証する（`@csu/core` のブラウザ API 非依存は `tsconfig.base.json` による DOM 除外と QG-002 で検証）。2026-11-29 に確定。 | CN-01、CN-02。BD §2.2、ENV §4.2、§4.4、§5 |
 
 ### 6.2 未決事項
 

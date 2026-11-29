@@ -631,6 +631,21 @@ async function main() {
     assert.deepEqual(spoofStatus, { status: 403, code: "FORBIDDEN" });
 
     ignoreOpNegativeErrors = true;
+    const unauthSummaryStatus = await authOpPage.evaluate(
+      async ({ baseUrl }) => {
+        const res = await fetch(
+          `${baseUrl}/demo-api/rooms/room-auth/summary?targetId=t-auth&tenantId=tenant-alpha`,
+        );
+        const body = await res.json();
+        return { status: res.status, code: body.code };
+      },
+      { baseUrl: authServer.baseUrl },
+    );
+    assert.deepEqual(unauthSummaryStatus, {
+      status: 401,
+      code: "UNAUTHORIZED",
+    });
+
     const crossTenantStatus = await authOpPage.evaluate(
       async ({ baseUrl }) => {
         const res = await fetch(`${baseUrl}/rooms/room-auth/lease`, {
@@ -651,12 +666,15 @@ async function main() {
     ignoreOpNegativeErrors = false;
     assert.deepEqual(crossTenantStatus, { status: 404, code: "ROOM_NOT_FOUND" });
 
-    // 不変条件（amount <= 100）に違反するイベントを送信すると INVARIANT_VIOLATION (422) で停止する。
+    // 不変条件（amount <= 100）に違反するイベントを送信すると INVARIANT_VIOLATION (422) で停止し、
+    // 違反イベントは未送信のままサーバー側イベント数も増加しないこと。
     ignoreInvariantErrors = true;
     await authTargetPage.getByTestId("input-event-amount").fill("999");
     await authTargetPage.getByTestId("btn-add-event").click();
     await waitForText(authTargetPage, "sync-state", "Stopped");
     await waitForContains(authTargetPage, "target-error", "INVARIANT_VIOLATION");
+    await waitForText(authTargetPage, "pending-count", "1");
+    await waitForText(authOpPage, "server-event-count", "1");
     ignoreInvariantErrors = false;
 
     await authOpCtx.close();

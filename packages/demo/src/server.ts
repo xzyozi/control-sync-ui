@@ -1,7 +1,10 @@
 import {
+  ERROR_STATUS,
   type IncomingRequest,
   RelayCore,
+  RelayError,
   type RelayOptions,
+  type RelayRequestContext,
   type RelayServer,
   type RelayServerOptions,
   type ServerResponseLike,
@@ -386,13 +389,46 @@ export async function startDemoServer(
       if (summaryMatch !== null) {
         const roomId = decodeURIComponent(summaryMatch[1] ?? "");
         const targetId = query.get("targetId") ?? "target-1";
-        const tenantId = query.get("tenantId") ?? undefined;
-        const summaryContext =
-          tenantId !== undefined && tenantId.length > 0
-            ? { tenantId }
-            : undefined;
-        const summaryKey = summaryRoomKey(roomId, summaryContext);
+        const queryTenantId = query.get("tenantId") ?? undefined;
         try {
+          let principal: RelayRequestContext["principal"];
+          if (options.authenticate !== undefined) {
+            const rawAuth = req.headers.authorization;
+            const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+            const bearerMatch =
+              typeof authHeader === "string"
+                ? /^Bearer\s+(.+)$/i.exec(authHeader)
+                : null;
+            const candidate = bearerMatch?.[1]?.trim();
+            const token =
+              candidate !== undefined && candidate.length > 0
+                ? candidate
+                : undefined;
+            const resolved = await options.authenticate({
+              method,
+              pathname,
+              roomId,
+              endpoint: "control",
+              token,
+              headers: req.headers,
+              query: new Map(query.entries()),
+            });
+            if (resolved === null || resolved === undefined) {
+              throw new RelayError("UNAUTHORIZED", "authentication required");
+            }
+            principal = resolved;
+          }
+          const summaryContext: RelayRequestContext | undefined =
+            principal !== undefined ||
+            (queryTenantId !== undefined && queryTenantId.length > 0)
+              ? {
+                  ...(principal !== undefined ? { principal } : {}),
+                  ...(queryTenantId !== undefined && queryTenantId.length > 0
+                    ? { tenantId: queryTenantId }
+                    : {}),
+                }
+              : undefined;
+          const summaryKey = summaryRoomKey(roomId, summaryContext);
           const snapshot = relay.getControl(
             roomId,
             { targetId },
@@ -418,7 +454,16 @@ export async function startDemoServer(
               serverEvents: events,
             }),
           );
-        } catch {
+        } catch (err) {
+          if (err instanceof RelayError) {
+            writeText(
+              res,
+              ERROR_STATUS[err.code] ?? 500,
+              "application/json; charset=utf-8",
+              JSON.stringify({ code: err.code, message: err.message }),
+            );
+            return;
+          }
           writeText(
             res,
             404,

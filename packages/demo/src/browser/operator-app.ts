@@ -74,6 +74,9 @@ async function main(): Promise<void> {
       tenantId.length > 0 ? `&tenantId=${encodeURIComponent(tenantId)}` : "";
     const res = await fetch(
       `${relayBaseUrl}/demo-api/rooms/${encodeURIComponent(roomId)}/summary?targetId=${encodeURIComponent(targetId)}${tenantQuery}`,
+      authToken.length > 0
+        ? { headers: { Authorization: `Bearer ${authToken}` } }
+        : undefined,
     );
     if (!res.ok) {
       return;

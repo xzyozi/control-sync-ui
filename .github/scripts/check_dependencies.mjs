@@ -1,7 +1,9 @@
 import { readdir, readFile } from "node:fs/promises";
+import { builtinModules } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const ALLOWED_INTERNAL_DEPS = new Map([
   ["@csu/core", new Set()],
@@ -25,91 +27,9 @@ const FORBIDDEN_NODE_BUILTINS = new Set([
   "@csu/transport-http",
 ]);
 
-const NODE_BUILTIN_MODULES = new Set([
-  "assert",
-  "buffer",
-  "child_process",
-  "cluster",
-  "crypto",
-  "dgram",
-  "dns",
-  "events",
-  "fs",
-  "http",
-  "http2",
-  "https",
-  "module",
-  "net",
-  "os",
-  "path",
-  "perf_hooks",
-  "process",
-  "readline",
-  "stream",
-  "timers",
-  "tls",
-  "tty",
-  "url",
-  "util",
-  "vm",
-  "worker_threads",
-  "zlib",
-]);
-
-function stripComments(source) {
-  let out = "";
-  let state = "normal";
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source[i];
-    const next = source[i + 1];
-    if (state === "normal") {
-      if (ch === "/" && next === "/") {
-        state = "line";
-        i += 1;
-        continue;
-      }
-      if (ch === "/" && next === "*") {
-        state = "block";
-        i += 1;
-        continue;
-      }
-      if (ch === "'") state = "single";
-      else if (ch === '"') state = "double";
-      else if (ch === "`") state = "template";
-      out += ch;
-    } else if (state === "line") {
-      if (ch === "\n") {
-        state = "normal";
-        out += ch;
-      }
-    } else if (state === "block") {
-      if (ch === "*" && next === "/") {
-        state = "normal";
-        i += 1;
-        out += " ";
-      } else if (ch === "\n") {
-        out += ch;
-      }
-    } else if (state === "single" || state === "double" || state === "template") {
-      out += ch;
-      if (ch === "\\") {
-        if (next !== undefined) {
-          out += next;
-          i += 1;
-        }
-        continue;
-      }
-      if (
-        (state === "single" && ch === "'") ||
-        (state === "double" && ch === '"') ||
-        (state === "template" && ch === "`")
-      ) {
-        state = "normal";
-      }
-    }
-  }
-  return out;
-}
+const NODE_BUILTIN_MODULES = new Set(
+  builtinModules.map((mod) => (mod.startsWith("node:") ? mod.slice(5) : mod)),
+);
 
 function normalizePackageSpecifier(specifier) {
   if (specifier.startsWith("@")) {
@@ -120,19 +40,41 @@ function normalizePackageSpecifier(specifier) {
   return head ?? specifier;
 }
 
-function extractSpecifiers(code) {
+function extractSpecifiers(fileName, sourceText) {
+  const sourceFile = ts.createSourceFile(
+    fileName,
+    sourceText,
+    ts.ScriptTarget.ESNext,
+    false,
+    fileName.endsWith(".mts") ? ts.ScriptKind.TS : undefined,
+  );
   const specs = [];
-  const staticRe =
-    /(?:^|[;\n])\s*(?:import|export)\s+(?:type\s+)?[\w*\s{},$]+\bfrom\s*["']([^"']+)["']/g;
-  const sideEffectRe = /(?:^|[;\n])\s*import\s*["']([^"']+)["']/g;
-  const dynamicRe = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
-  for (const re of [staticRe, sideEffectRe, dynamicRe]) {
-    let match = re.exec(code);
-    while (match !== null) {
-      if (match[1]) specs.push(match[1]);
-      match = re.exec(code);
+
+  function visit(node) {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier !== undefined &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      specs.push(node.moduleSpecifier.text);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteralLike(node.moduleReference.expression)
+    ) {
+      specs.push(node.moduleReference.expression.text);
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length >= 1 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      specs.push(node.arguments[0].text);
     }
+    ts.forEachChild(node, visit);
   }
+
+  visit(sourceFile);
   return specs;
 }
 
@@ -143,7 +85,10 @@ async function listTsFiles(dirPath) {
     const full = path.join(dirPath, entry.name);
     if (entry.isDirectory()) {
       files.push(...(await listTsFiles(full)));
-    } else if (entry.isFile() && (entry.name.endsWith(".ts") || entry.name.endsWith(".mts"))) {
+    } else if (
+      entry.isFile() &&
+      (entry.name.endsWith(".ts") || entry.name.endsWith(".mts"))
+    ) {
       files.push(full);
     }
   }
@@ -193,16 +138,24 @@ async function main() {
     const pkgName = pkgJson.name;
     const allowedDeps = ALLOWED_INTERNAL_DEPS.get(pkgName);
     if (!allowedDeps) {
-      errors.push(`[${dirName}] 未定義のパッケージです (${pkgName}): OP-12 ルール表に未登録`);
+      errors.push(
+        `[${dirName}] 未定義のパッケージです (${pkgName}): OP-12 ルール表に未登録`,
+      );
       continue;
     }
 
+    const declaredDeps = new Set();
     const edges = new Set();
     graph.set(pkgName, edges);
 
-    for (const section of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+    for (const section of [
+      "dependencies",
+      "peerDependencies",
+      "optionalDependencies",
+    ]) {
       const deps = pkgJson[section] ?? {};
       for (const depName of Object.keys(deps)) {
+        declaredDeps.add(depName);
         if (!allowedDeps.has(depName)) {
           errors.push(
             `[${pkgName}] package.json (${section}) に許可されていない依存があります: ${depName}`,
@@ -217,9 +170,8 @@ async function main() {
     const tsFiles = await listTsFiles(srcDir);
     for (const filePath of tsFiles) {
       const raw = await readFile(filePath, "utf8");
-      const stripped = stripComments(raw);
-      const specifiers = extractSpecifiers(stripped);
       const relFile = path.relative(repoRoot, filePath);
+      const specifiers = extractSpecifiers(relFile, raw);
 
       for (const spec of specifiers) {
         if (spec.startsWith("./") || spec.startsWith("../")) {
@@ -233,7 +185,8 @@ async function main() {
           continue;
         }
 
-        if (spec.startsWith("node:") || NODE_BUILTIN_MODULES.has(normalizePackageSpecifier(spec))) {
+        const basePkg = normalizePackageSpecifier(spec);
+        if (spec.startsWith("node:") || NODE_BUILTIN_MODULES.has(basePkg)) {
           if (FORBIDDEN_NODE_BUILTINS.has(pkgName)) {
             errors.push(
               `[${pkgName}] ${relFile}: Node 組み込みモジュールへの依存は禁止です (${spec})`,
@@ -242,12 +195,16 @@ async function main() {
           continue;
         }
 
-        const basePkg = normalizePackageSpecifier(spec);
         if (!allowedDeps.has(basePkg)) {
           errors.push(
             `[${pkgName}] ${relFile}: 許可されていない外部/ワークスペース import です (${spec})`,
           );
         } else {
+          if (!declaredDeps.has(basePkg)) {
+            errors.push(
+              `[${pkgName}] ${relFile}: package.json に未宣言のワークスペース依存があります (${basePkg})`,
+            );
+          }
           edges.add(basePkg);
         }
       }
@@ -269,7 +226,7 @@ async function main() {
   }
 
   console.log(
-    `[check_dependencies] OK: ${pkgDirs.length} パッケージの依存方向・Zero-Dependency 制約を確認しました。`,
+    `[check_dependencies] OK: ${pkgDirs.length} パッケージの依存方向・Zero-Dependency 制約・未宣言依存を確認しました。`,
   );
 }
 
