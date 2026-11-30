@@ -192,6 +192,7 @@ const relay = new AsyncRelayCore({
   schemaVersion: "1",
   // 外部公開時はテナント分離・不変条件検証フックを追加する（#8）
   requireTenant: true,
+  // 不変条件フックは同期関数で書く（Promise を返すと 422 INVARIANT_VIOLATION で拒否される）
   onValidatePushEvents: ({ events }) => {
     // 例: payload 構造の不変条件をチェック
     if (events.some((e) => typeof e.payload.type !== "string")) {
@@ -202,7 +203,14 @@ const relay = new AsyncRelayCore({
 await relay.createRoom("room-1", { tenantId: "tenant-1" });
 const server = await startRelayServer(relay, {
   port: 4173,
-  // authenticate: async ({ token }) => verifyToken(token),
+  // requireTenant: true の場合、HTTP 経由では authenticate が返す principal の
+  // tenantId が必須（未設定だと全リクエストが 403 FORBIDDEN になる）。
+  authenticate: async ({ token }) => {
+    const claims = await verifyToken(token); // 自前の検証処理に置き換える
+    return claims === null
+      ? null
+      : { subject: claims.sub, tenantId: claims.tenantId };
+  },
 });
 ```
 
