@@ -12,6 +12,20 @@ export class UnsupportedStorageVersionError extends Error {
   }
 }
 
+/** 保存済みデータの `payloadCodec` と、指定された `PayloadCodec` の `name` が異なる。データを変更せず停止する。 */
+export class PayloadCodecMismatchError extends Error {
+  readonly storedCodec: string;
+  readonly expectedCodec: string;
+  constructor(storedCodec: string, expectedCodec: string) {
+    super(
+      `payloadCodec mismatch: stored "${storedCodec}", expected "${expectedCodec}"`,
+    );
+    this.name = "PayloadCodecMismatchError";
+    this.storedCodec = storedCodec;
+    this.expectedCodec = expectedCodec;
+  }
+}
+
 /** `events.jsonl` と `delivery.jsonl` の不整合など、永続化データの破損を検出した。 */
 export class StorageCorruptionError extends Error {
   constructor(message: string) {
