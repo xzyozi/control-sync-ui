@@ -5,9 +5,13 @@ import {
   type Reducer,
   type StoredEvent,
 } from "@csu/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  createCompressionPayloadCodec,
+  identityPayloadCodec,
   OpfsStoragePort,
+  type PayloadCodec,
+  PayloadCodecMismatchError,
   StorageCorruptionError,
   UnsupportedStorageVersionError,
 } from "../src/index";
@@ -34,7 +38,11 @@ const sumReducer: Reducer<number> = (state, event: StoredEvent) => {
 
 function openPort(
   root: FakeDirectory,
-  options: { dirName?: string; now?: () => string } = {},
+  options: {
+    dirName?: string;
+    now?: () => string;
+    payloadCodec?: PayloadCodec;
+  } = {},
 ): Promise<OpfsStoragePort> {
   return OpfsStoragePort.open({ directory: root, ...options });
 }
@@ -285,5 +293,265 @@ describe("OpfsStoragePort", () => {
     const reopened = await openPort(root);
     const restored = new DomainStore(reopened, "room-a", sumReducer, 0);
     expect(await restored.restore()).toBe(5);
+  });
+});
+
+/** 圧縮しにくい（同じ並びが繰り返さない）文字列を作る。base64 の分割変換を確かめるため。 */
+function noisyText(length: number): string {
+  const chars: string[] = [];
+  let seed = 12345;
+  for (let i = 0; i < length; i++) {
+    // Park–Miller の線形合同法（積が 2^53 未満に収まる）。
+    seed = (seed * 48271) % 2147483647;
+    chars.push(String.fromCharCode(0x21 + (seed % 94)));
+  }
+  return chars.join("");
+}
+
+async function writeSample(port: OpfsStoragePort): Promise<void> {
+  await port.append(makeEvent("e1", "room-a", "add", 1));
+  await port.append({
+    eventId: "e2",
+    roomId: "room-a",
+    payload: { type: "memo", text: "設定を変更しました😀", nested: { list: [1, 2] } },
+    createdAt: "2026-01-01T00:00:01.000Z",
+  });
+  await port.append(makeEvent("e3", "room-b", "add", 3));
+  await port.markSent("e1", 7);
+}
+
+function existingDir(root: FakeDirectory): FakeDirectory {
+  const dir = new FakeDirectory();
+  root.directories.set("csu-sync", dir);
+  return dir;
+}
+
+describe("PayloadCodec", () => {
+  const now = () => "2026-01-01T00:00:00.000Z";
+
+  it("既定（identity）は、従来と同一の形式で保存する", async () => {
+    const byDefault = new FakeDirectory();
+    const byIdentity = new FakeDirectory();
+    await writeSample(await openPort(byDefault, { now }));
+    await writeSample(
+      await openPort(byIdentity, { now, payloadCodec: identityPayloadCodec }),
+    );
+
+    const dir = dataDir(byDefault);
+    expect(dir.file("meta.json").text).toBe('{"storageVersion":"1"}\n');
+    const firstLine = dir.file("events.jsonl").text.split("\n")[0];
+    expect(firstLine).toBe(
+      JSON.stringify({
+        localSeq: 1,
+        eventId: "e1",
+        roomId: "room-a",
+        payload: { type: "add", amount: 1 },
+        createdAt: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+    for (const name of ["meta.json", "events.jsonl", "delivery.jsonl"]) {
+      expect(dataDir(byIdentity).file(name).text).toBe(dir.file(name).text);
+    }
+  });
+
+  it("gzip で保存したデータを開き直すと、readAll と readPending が保存前と一致する", async () => {
+    const root = new FakeDirectory();
+    const plainRoot = new FakeDirectory();
+    const codec = createCompressionPayloadCodec();
+    const port = await openPort(root, { now, payloadCodec: codec });
+    const plain = await openPort(plainRoot, { now });
+    await writeSample(port);
+    await writeSample(plain);
+
+    const reopened = await openPort(root, {
+      now,
+      payloadCodec: createCompressionPayloadCodec("gzip"),
+    });
+    for (const roomId of ["room-a", "room-b"]) {
+      expect(await reopened.readAll(roomId)).toEqual(await plain.readAll(roomId));
+      expect(await reopened.readAll(roomId)).toEqual(await port.readAll(roomId));
+      expect(await reopened.readPending(roomId)).toEqual(
+        await plain.readPending(roomId),
+      );
+    }
+    expect((await reopened.append(makeEvent("e4"))).localSeq).toBe(4);
+    await expect(reopened.append(makeEvent("e1"))).rejects.toBeInstanceOf(
+      DuplicateEventError,
+    );
+  });
+
+  it("gzip では、events.jsonl に payload の平文を含まず、meta.json にコーデック名を書く", async () => {
+    const root = new FakeDirectory();
+    const codec = createCompressionPayloadCodec();
+    expect(codec.name).toBe("gzip+base64");
+    const port = await openPort(root, { payloadCodec: codec });
+    await port.append({
+      eventId: "e1",
+      roomId: "room-a",
+      payload: { type: "memo", text: "plain-text-marker" },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const dir = dataDir(root);
+    expect(JSON.parse(dir.file("meta.json").text)).toEqual({
+      storageVersion: "1",
+      payloadCodec: "gzip+base64",
+    });
+    const text = dir.file("events.jsonl").text;
+    expect(text).not.toContain("plain-text-marker");
+    expect(text).not.toContain("memo");
+    const record = JSON.parse(text.trimEnd()) as Record<string, unknown>;
+    expect(Object.keys(record)).toEqual([
+      "localSeq",
+      "eventId",
+      "roomId",
+      "payloadEncoded",
+      "createdAt",
+    ]);
+    expect(typeof record.payloadEncoded).toBe("string");
+  });
+
+  it("deflate でも、保存して開き直したデータを読み戻せる", async () => {
+    const root = new FakeDirectory();
+    const codec = createCompressionPayloadCodec("deflate");
+    expect(codec.name).toBe("deflate+base64");
+    await writeSample(await openPort(root, { now, payloadCodec: codec }));
+    expect(JSON.parse(dataDir(root).file("meta.json").text)).toEqual({
+      storageVersion: "1",
+      payloadCodec: "deflate+base64",
+    });
+
+    const reopened = await openPort(root, {
+      now,
+      payloadCodec: createCompressionPayloadCodec("deflate"),
+    });
+    const events = await reopened.readAll("room-a");
+    expect(events.map((e) => e.payload)).toEqual([
+      { type: "add", amount: 1 },
+      { type: "memo", text: "設定を変更しました😀", nested: { list: [1, 2] } },
+    ]);
+    expect((await reopened.readPending("room-a")).map((e) => e.eventId)).toEqual([
+      "e2",
+    ]);
+  });
+
+  it("圧縮後のバイト列が大きい payload も、往復できる", async () => {
+    const codec = createCompressionPayloadCodec();
+    const json = JSON.stringify({ type: "blob", text: noisyText(200_000) });
+    const encoded = await codec.encode(json);
+    expect(encoded.length).toBeGreaterThan(0x8000);
+    expect(await codec.decode(encoded)).toBe(json);
+  });
+
+  it("payloadCodec の無い既存のデータ（従来の形式）は、identity で読める", async () => {
+    const root = new FakeDirectory();
+    const dir = existingDir(root);
+    const meta = '{"storageVersion":"1"}\n';
+    const line = `${JSON.stringify({
+      localSeq: 1,
+      eventId: "e1",
+      roomId: "room-a",
+      payload: { type: "add", amount: 2 },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    })}\n`;
+    dir.put("meta.json", meta);
+    dir.put("events.jsonl", line);
+
+    const port = await openPort(root);
+    expect((await port.readAll("room-a")).map((e) => e.payload)).toEqual([
+      { type: "add", amount: 2 },
+    ]);
+    expect(dir.file("meta.json").text).toBe(meta);
+    expect(dir.file("events.jsonl").text).toBe(line);
+  });
+
+  it("保存済みのコーデックと指定が異なる場合は、PayloadCodecMismatchError でデータを変更せず停止する", async () => {
+    const plainRoot = new FakeDirectory();
+    await writeSample(await openPort(plainRoot, { now }));
+    const plainDir = dataDir(plainRoot);
+    const before = ["meta.json", "events.jsonl", "delivery.jsonl"].map(
+      (name) => plainDir.file(name).text,
+    );
+
+    const error = await openPort(plainRoot, {
+      payloadCodec: createCompressionPayloadCodec(),
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PayloadCodecMismatchError);
+    expect(error).toMatchObject({
+      storedCodec: "identity",
+      expectedCodec: "gzip+base64",
+    });
+    expect(
+      ["meta.json", "events.jsonl", "delivery.jsonl"].map(
+        (name) => plainDir.file(name).text,
+      ),
+    ).toEqual(before);
+
+    const gzipRoot = new FakeDirectory();
+    await writeSample(
+      await openPort(gzipRoot, { now, payloadCodec: createCompressionPayloadCodec() }),
+    );
+    const gzipEvents = dataDir(gzipRoot).file("events.jsonl").text;
+    await expect(openPort(gzipRoot)).rejects.toBeInstanceOf(
+      PayloadCodecMismatchError,
+    );
+    await expect(
+      openPort(gzipRoot, {
+        payloadCodec: createCompressionPayloadCodec("deflate"),
+      }),
+    ).rejects.toBeInstanceOf(PayloadCodecMismatchError);
+    expect(dataDir(gzipRoot).file("events.jsonl").text).toBe(gzipEvents);
+  });
+
+  it("payloadEncoded が復号できない、または無い場合は、破損として停止する", async () => {
+    const codec = createCompressionPayloadCodec();
+    const meta = '{"storageVersion":"1","payloadCodec":"gzip+base64"}\n';
+    const recordWith = (fields: Record<string, unknown>) =>
+      `${JSON.stringify({
+        localSeq: 1,
+        eventId: "e1",
+        roomId: "room-a",
+        ...fields,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      })}\n`;
+    const cases = [
+      // base64 として読めない。
+      recordWith({ payloadEncoded: "@@not base64@@" }),
+      // 復号できるが、JSON ではない。
+      recordWith({ payloadEncoded: await codec.encode("{not json") }),
+      // 復号した JSON に type が無い。
+      recordWith({ payloadEncoded: await codec.encode('{"amount":1}') }),
+      // payloadEncoded が無い（従来の形式の行）。
+      recordWith({ payload: { type: "add" } }),
+    ];
+    for (const line of cases) {
+      const root = new FakeDirectory();
+      const dir = existingDir(root);
+      dir.put("meta.json", meta);
+      dir.put("events.jsonl", line);
+      await expect(
+        openPort(root, { payloadCodec: codec }),
+      ).rejects.toBeInstanceOf(StorageCorruptionError);
+      expect(dir.file("events.jsonl").text).toBe(line);
+    }
+  });
+
+  it("従来の実装（identity）で圧縮形式の行を読むと、payload が無いので破損として停止する", async () => {
+    const root = new FakeDirectory();
+    await writeSample(
+      await openPort(root, { now, payloadCodec: createCompressionPayloadCodec() }),
+    );
+    // meta.json の payloadCodec を知らない旧実装を、meta.json から項目を除いて再現する。
+    dataDir(root).put("meta.json", '{"storageVersion":"1"}\n');
+    await expect(openPort(root)).rejects.toBeInstanceOf(StorageCorruptionError);
+  });
+
+  it("CompressionStream が無い環境では、コーデックの生成時にエラーになる", () => {
+    vi.stubGlobal("CompressionStream", undefined);
+    try {
+      expect(() => createCompressionPayloadCodec()).toThrow("not available");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

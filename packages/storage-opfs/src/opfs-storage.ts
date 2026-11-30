@@ -6,6 +6,7 @@ import {
   type StoredEvent,
 } from "@csu/core";
 import {
+  PayloadCodecMismatchError,
   StorageCorruptionError,
   UnsupportedStorageVersionError,
 } from "./errors.js";
@@ -13,6 +14,11 @@ import type {
   OpfsDirectoryHandleLike,
   OpfsFileHandleLike,
 } from "./opfs-types.js";
+import {
+  IDENTITY_PAYLOAD_CODEC_NAME,
+  identityPayloadCodec,
+  type PayloadCodec,
+} from "./payload-codec.js";
 
 declare const navigator:
   | {
@@ -36,6 +42,11 @@ export interface OpfsStorageOptions {
   readonly directory?: OpfsDirectoryHandleLike;
   /** `delivery.jsonl` の `updatedAt` に設定する時刻（UTC ISO 8601）の供給元。 */
   readonly now?: () => string;
+  /**
+   * `payload` の保存形式（DS §4.2）。省略時は `identityPayloadCodec`（`payload` をそのまま JSON で保存する従来の形式）。
+   * 既存のデータを開くときは、`meta.json` の `payloadCodec`（無ければ `"identity"`）と `name` が一致しなければならない。
+   */
+  readonly payloadCodec?: PayloadCodec;
 }
 
 interface LoadedState {
@@ -78,9 +89,51 @@ function parseLines(text: string, fileName: string): unknown[] {
   });
 }
 
-function toStoredEvent(value: unknown, index: number): StoredEvent {
-  const record: Record<string, unknown> = isRecord(value) ? value : {};
-  const { localSeq, eventId, roomId, payload, createdAt } = record;
+function invalidEventRecord(index: number): StorageCorruptionError {
+  return new StorageCorruptionError(
+    `${FILE_EVENTS} has an invalid record: ${index + 1}`,
+  );
+}
+
+/**
+ * `events.jsonl` の 1 行から `payload` を取り出す。
+ * identity 以外のコーデックでは、`payloadEncoded` を `decode` して `JSON.parse` する。失敗は破損として扱う。
+ */
+async function readPayload(
+  record: Record<string, unknown>,
+  index: number,
+  codec: PayloadCodec | null,
+): Promise<unknown> {
+  if (codec === null) {
+    return record.payload;
+  }
+  const { payloadEncoded } = record;
+  if (typeof payloadEncoded !== "string") {
+    throw invalidEventRecord(index);
+  }
+  let json: string;
+  try {
+    json = await codec.decode(payloadEncoded);
+  } catch {
+    throw new StorageCorruptionError(
+      `${FILE_EVENTS} has an undecodable payload: ${index + 1}`,
+    );
+  }
+  try {
+    return JSON.parse(json) as unknown;
+  } catch {
+    throw new StorageCorruptionError(
+      `${FILE_EVENTS} has an undecodable payload: ${index + 1}`,
+    );
+  }
+}
+
+function toStoredEvent(
+  record: Record<string, unknown>,
+  payload: unknown,
+  index: number,
+): StoredEvent {
+  const { localSeq, eventId, roomId, createdAt } = record;
   if (
     typeof localSeq !== "number" ||
     !Number.isSafeInteger(localSeq) ||
@@ -90,9 +143,7 @@ function toStoredEvent(value: unknown, index: number): StoredEvent {
     typeof payload.type !== "string" ||
     typeof createdAt !== "string"
   ) {
-    throw new StorageCorruptionError(
-      `${FILE_EVENTS} has an invalid record: ${index + 1}`,
-    );
+    throw invalidEventRecord(index);
   }
   return {
     localSeq,
@@ -121,8 +172,9 @@ function toSentEventId(value: unknown, index: number): string {
 /**
  * `StoragePort` の OPFS 実装（DS §5）。
  *
- * - 保存形式: `meta.json`（`storageVersion`）、`events.jsonl`（追記専用）、
+ * - 保存形式: `meta.json`（`storageVersion`、identity 以外のときは `payloadCodec`）、`events.jsonl`（追記専用）、
  *   `delivery.jsonl`（`SENT` への遷移だけを追記。記録のないイベントは `PENDING`）。
+ * - identity 以外の `PayloadCodec` では、`events.jsonl` の各行は `payload` の代わりに `payloadEncoded` を持つ。
  * - 追記はファイル 1 つへの 1 回の書き込みで、`close()` が成功したときだけ確定する。
  *   `events` と `delivery`（`PENDING`）を同時に作る原子性（DS §3.1）は、`PENDING` を暗黙にして満たす。
  * - 呼び出し元への成功の通知は、書き込みの確定後に行う（DS §3.1 の 3）。
@@ -134,6 +186,7 @@ export class OpfsStoragePort implements StoragePort {
   private readonly dirName: string;
   private readonly injectedDirectory: OpfsDirectoryHandleLike | undefined;
   private readonly now: () => string;
+  private readonly payloadCodec: PayloadCodec;
 
   private state: LoadedState | null = null;
   private queue: Promise<unknown> = Promise.resolve();
@@ -142,6 +195,7 @@ export class OpfsStoragePort implements StoragePort {
     this.dirName = options.dirName ?? DEFAULT_DIR_NAME;
     this.injectedDirectory = options.directory;
     this.now = options.now ?? (() => new Date().toISOString());
+    this.payloadCodec = options.payloadCodec ?? identityPayloadCodec;
   }
 
   /** ディレクトリを開き、`meta.json` を検証してデータを読み込んだインスタンスを返す。 */
@@ -171,8 +225,19 @@ export class OpfsStoragePort implements StoragePort {
         payload: event.payload,
         createdAt: event.createdAt,
       };
+      const codec = this.encodingCodec();
+      const line =
+        codec === null
+          ? JSON.stringify(stored)
+          : JSON.stringify({
+            localSeq: stored.localSeq,
+            eventId: stored.eventId,
+            roomId: stored.roomId,
+            payloadEncoded: await codec.encode(JSON.stringify(stored.payload)),
+            createdAt: stored.createdAt,
+          });
       // 書き込みの確定後にだけ、メモリ上の状態を更新する。
-      await this.appendLine(state.dir, FILE_EVENTS, JSON.stringify(stored));
+      await this.appendLine(state.dir, FILE_EVENTS, line);
       state.events.push(stored);
       state.eventIds.add(stored.eventId);
       state.nextSeq = stored.localSeq + 1;
@@ -224,6 +289,13 @@ export class OpfsStoragePort implements StoragePort {
     return result;
   }
 
+  /** `payload` を `payloadEncoded` に変換するコーデック。identity（従来の形式）のときは `null`。 */
+  private encodingCodec(): PayloadCodec | null {
+    return this.payloadCodec.name === IDENTITY_PAYLOAD_CODEC_NAME
+      ? null
+      : this.payloadCodec;
+  }
+
   private async ensureLoaded(): Promise<LoadedState> {
     if (this.state !== null) {
       return this.state;
@@ -231,12 +303,15 @@ export class OpfsStoragePort implements StoragePort {
     const dir = await this.resolveDirectory();
     await this.verifyMeta(dir);
 
+    const codec = this.encodingCodec();
     const eventsText = (await this.readText(dir, FILE_EVENTS)) ?? "";
     const events: StoredEvent[] = [];
     const eventIds = new Set<string>();
     let lastSeq = 0;
     for (const [index, value] of parseLines(eventsText, FILE_EVENTS).entries()) {
-      const event = toStoredEvent(value, index);
+      const record: Record<string, unknown> = isRecord(value) ? value : {};
+      const payload = await readPayload(record, index, codec);
+      const event = toStoredEvent(record, payload, index);
       if (event.localSeq <= lastSeq) {
         throw new StorageCorruptionError(
           `${FILE_EVENTS} has a non-increasing localSeq: ${index + 1}`,
@@ -293,6 +368,7 @@ export class OpfsStoragePort implements StoragePort {
   /**
    * `meta.json` を検証する。無い場合は、`events.jsonl` と `delivery.jsonl` も無いときだけ新規作成する。
    * 版が `"1"` 以外ならデータを変更せず停止する（DS §4.1）。
+   * `payloadCodec`（無ければ `"identity"`）が指定のコーデックと異なる場合も、データを変更せず停止する（DS §4.2）。
    */
   private async verifyMeta(dir: OpfsDirectoryHandleLike): Promise<void> {
     const text = await this.readText(dir, FILE_META);
@@ -303,11 +379,13 @@ export class OpfsStoragePort implements StoragePort {
       if (hasData) {
         throw new StorageCorruptionError("meta.json is missing");
       }
-      await this.writeWhole(
-        dir,
-        FILE_META,
-        `${JSON.stringify({ storageVersion: STORAGE_VERSION })}\n`,
-      );
+      // identity のときは `payloadCodec` を書かず、従来と同じ形式にする。
+      const codecName = this.payloadCodec.name;
+      const newMeta =
+        codecName === IDENTITY_PAYLOAD_CODEC_NAME
+          ? { storageVersion: STORAGE_VERSION }
+          : { storageVersion: STORAGE_VERSION, payloadCodec: codecName };
+      await this.writeWhole(dir, FILE_META, `${JSON.stringify(newMeta)}\n`);
       return;
     }
     let meta: unknown;
@@ -322,6 +400,16 @@ export class OpfsStoragePort implements StoragePort {
     }
     if (version !== STORAGE_VERSION) {
       throw new UnsupportedStorageVersionError(version, STORAGE_VERSION);
+    }
+    // `payloadCodec` が無い既存のデータ（従来の形式）は、identity とみなす。
+    const storedCodec: unknown = isRecord(meta)
+      ? (meta.payloadCodec ?? IDENTITY_PAYLOAD_CODEC_NAME)
+      : IDENTITY_PAYLOAD_CODEC_NAME;
+    if (typeof storedCodec !== "string") {
+      throw new StorageCorruptionError("meta.payloadCodec is not a string");
+    }
+    if (storedCodec !== this.payloadCodec.name) {
+      throw new PayloadCodecMismatchError(storedCodec, this.payloadCodec.name);
     }
   }
 
