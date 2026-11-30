@@ -272,10 +272,10 @@ describe("サーバー側不変条件検証フックと監査ログ（#8）", ()
 
   it("Promise を返す不変条件フックは fail-closed で INVARIANT_VIOLATION になり、状態を変更しない", () => {
     const relay = new RelayCore({
-      onValidateChangeControl: (async () => ({
+      onValidateChangeControl: async () => ({
         valid: false,
         message: "async reject",
-      })) as never,
+      }),
     });
     relay.createRoom("room-a");
     relay.connect("room-a", { targetId: "t1" }, () => undefined, env());
