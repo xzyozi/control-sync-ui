@@ -23,6 +23,7 @@ const ALLOWED_INTERNAL_DEPS = new Map([
 
 const FORBIDDEN_NODE_BUILTINS = new Set([
   "@csu/core",
+  "@csu/relay",
   "@csu/storage-indexeddb",
   "@csu/transport-http",
 ]);

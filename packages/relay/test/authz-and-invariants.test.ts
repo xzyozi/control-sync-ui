@@ -269,4 +269,49 @@ describe("サーバー側不変条件検証フックと監査ログ（#8）", ()
       relay.getControl("room-a", { targetId: "t1" }, env()).control.holderId,
     ).toBe("op-1");
   });
+
+  it("Promise を返す不変条件フックは fail-closed で INVARIANT_VIOLATION になり、状態を変更しない", () => {
+    const relay = new RelayCore({
+      onValidateChangeControl: (async () => ({
+        valid: false,
+        message: "async reject",
+      })) as never,
+    });
+    relay.createRoom("room-a");
+    relay.connect("room-a", { targetId: "t1" }, () => undefined, env());
+    relay.presence("room-a", { targetId: "t1" }, env());
+    relay.lease("room-a", { operatorId: "op-1", action: "ACQUIRE" }, env());
+
+    const err = errorOf(() =>
+      relay.changeControl(
+        "room-a",
+        { operatorId: "op-1", targetId: "t1", sendFilter: ALL_FILTER },
+        env(),
+      ),
+    );
+    expect(err?.code).toBe("INVARIANT_VIOLATION");
+    expect(err?.httpStatus).toBe(422);
+    expect(
+      relay.getControl("room-a", { targetId: "t1" }, env()).control.sendFilter,
+    ).toEqual({ mode: "NONE" });
+  });
+
+  it("message 無しの { valid: false } でも INVARIANT_VIOLATION で拒否する", () => {
+    const relay = new RelayCore({
+      onValidateChangeControl: (() => ({ valid: false })) as never,
+    });
+    relay.createRoom("room-a");
+    relay.connect("room-a", { targetId: "t1" }, () => undefined, env());
+    relay.presence("room-a", { targetId: "t1" }, env());
+    relay.lease("room-a", { operatorId: "op-1", action: "ACQUIRE" }, env());
+
+    const err = errorOf(() =>
+      relay.changeControl(
+        "room-a",
+        { operatorId: "op-1", targetId: "t1", sendFilter: ALL_FILTER },
+        env(),
+      ),
+    );
+    expect(err?.code).toBe("INVARIANT_VIOLATION");
+  });
 });
