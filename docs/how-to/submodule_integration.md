@@ -4,9 +4,9 @@ document_type: "operation_procedure"
 document_role: "procedure"
 ssot_scope: "operation"
 status: "approved"
-version: "1.3"
+version: "1.4"
 created_at: "2026-11-28"
-updated_at: "2026-11-29"
+updated_at: "2026-11-30"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "親プロジェクトが control-sync-ui を Git サブモジュールとして取り込み、ビルド・参照・初期化および Port 差し替えを行う手順を定義するため"
@@ -214,6 +214,52 @@ const server = await startRelayServer(relay, {
 });
 ```
 
+### 4.3 UI フレームワークとの接続（React の例）
+
+`@csu/core` は React 等に依存しないため、フレームワーク固有のラッパーは提供しません。`DomainStore` と `ControlStore` の `subscribe` と `getSnapshot`（[CSU-DD-001](../design/CSU-DD-001_詳細設計書.md) F-001、F-002）は、React の `useSyncExternalStore` にそのまま渡せます。次のフックは、親プロジェクト側に書きます。
+
+```tsx
+import { useSyncExternalStore } from "react";
+import type { ControlState, ControlStore, DomainStore } from "@csu/core";
+
+/** Domain Store の状態。apply / restore で状態の参照が変わったときだけ再描画する。 */
+export function useDomainState<S>(store: DomainStore<S>): S {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot);
+}
+
+/** Control Store の制御状態（sendFilter、holderId）。 */
+export function useControlState(store: ControlStore): ControlState {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot);
+}
+
+/** controlSeq だけが変わった場合も再描画したいときは、数値をスナップショットにする。 */
+export function useControlSeq(store: ControlStore): number {
+  return useSyncExternalStore(store.subscribe, () => store.getControlSeq());
+}
+```
+
+- `subscribe` と `getSnapshot` は `this` を束縛しているので、`store.subscribe` のように取り出して渡せます。
+- Reducer は、状態を変更せずに新しいオブジェクトを返してください。同じ参照を変更して返すと、通知されず、再描画されません。
+- 通知先（React が登録する関数）の例外は、`apply` や `applyControl` に伝わりません。記録したい場合は、`new DomainStore(storage, roomId, reducer, initial, undefined, (error) => console.error(error))`、`new ControlStore((error) => console.error(error))` のように `onListenerError` を渡します。
+- `SyncEngine` の接続状態（`SyncState`）には `subscribe` がありません。表示に使う場合は、`onStateChange` から通知する小さな仕組みを親側に書き、スナップショットには `engine.state`（文字列）を使います。
+
+```ts
+const listeners = new Set<() => void>();
+const engine = new SyncEngine({
+  // ...4.1 と同じ設定...
+  onStateChange: () => {
+    for (const listener of [...listeners]) listener();
+  },
+});
+const subscribeSyncState = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+// React: useSyncExternalStore(subscribeSyncState, () => engine.state)
+```
+
 ---
 
 ## 5. `StoragePort` と `TransportPort` の差し替え方
@@ -238,9 +284,10 @@ const server = await startRelayServer(relay, {
 
 ## 7. 改訂履歴 (Change Log)
 
-| 版数    | 改訂日     | 変更者 | 変更内容・変更理由 (Why)                                              |
-| :------ | :--------- | :----- | :-------------------------------------------------------------------- |
-| Rev.1.0 | 2026-11-28 | xzyozi | ADR-008（`accepted`）に基づき新規作成。                               |
-| Rev.1.1 | 2026-11-28 | xzyozi | §2 にタグ固定例、§6 に版の更新・互換性確認（CSU-ENV-001 §4.3）を追加。 |
-| Rev.1.2 | 2026-11-28 | xzyozi | §4.1・§4.2 に #8（`authToken`、`requireTenant`、`onValidatePushEvents`、`authenticate`）の組み込み例を追記。 |
-| Rev.1.3 | 2026-11-29 | xzyozi | §4.2 に `AsyncRelayCore` と `RelayStorePort` による外部ストア切り替え例を追記。 |
+| 版数    | 改訂日     | 変更者 | 変更内容・変更理由 (Why)                                                                                                                                                         |
+| :------ | :--------- | :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rev.1.0 | 2026-11-28 | xzyozi | ADR-008（`accepted`）に基づき新規作成。                                                                                                                                          |
+| Rev.1.1 | 2026-11-28 | xzyozi | §2 にタグ固定例、§6 に版の更新・互換性確認（CSU-ENV-001 §4.3）を追加。                                                                                                           |
+| Rev.1.2 | 2026-11-28 | xzyozi | §4.1・§4.2 に #8（`authToken`、`requireTenant`、`onValidatePushEvents`、`authenticate`）の組み込み例を追記。                                                                     |
+| Rev.1.3 | 2026-11-29 | xzyozi | §4.2 に `AsyncRelayCore` と `RelayStorePort` による外部ストア切り替え例を追記。                                                                                                  |
+| Rev.1.4 | 2026-11-30 | xzyozi | #10 対応として §4.3 に、React の `useSyncExternalStore` で `DomainStore`・`ControlStore` の購読 API を使う例と、`SyncEngine` の接続状態を `onStateChange` から購読する例を追加。 |
