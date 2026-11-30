@@ -67,3 +67,145 @@ describe("ControlStore", () => {
     expect(store.applyControl(1, TYPES)).toBe(false);
   });
 });
+
+describe("ControlStore の購読（subscribe / getSnapshot）", () => {
+  it("TC-127: 制御状態または controlSeq が変わったときだけ通知し、変わらない限り getSnapshot は同じ参照を返す", () => {
+    const store = new ControlStore();
+    let calls = 0;
+    store.subscribe(() => {
+      calls += 1;
+    });
+    expect(store.getSnapshot()).toBe(INITIAL_CONTROL);
+    expect(store.getSnapshot()).toBe(store.getControl());
+
+    expect(store.applyControl(3, ALL)).toBe(true);
+    expect(calls).toBe(1);
+    expect(store.getSnapshot()).toBe(ALL);
+    expect(store.getSnapshot()).toBe(store.getSnapshot());
+
+    // 古い controlSeq（反映しない）では通知しない。
+    expect(store.applyControl(2, TYPES)).toBe(false);
+    expect(calls).toBe(1);
+    expect(store.getSnapshot()).toBe(ALL);
+
+    // 同じ controlSeq と同じ制御状態（変化なし）では通知しない。
+    expect(store.applyControl(3, ALL)).toBe(true);
+    expect(calls).toBe(1);
+
+    // 同じ controlSeq で制御状態が変わった場合は通知する。
+    expect(store.applyControl(3, TYPES)).toBe(true);
+    expect(calls).toBe(2);
+    expect(store.getSnapshot()).toBe(TYPES);
+
+    // 制御状態が同じでも、controlSeq が変わった場合は通知する。
+    expect(store.applyControl(4, TYPES)).toBe(true);
+    expect(calls).toBe(3);
+    expect(store.getSnapshot()).toBe(TYPES);
+  });
+
+  it("TC-127: 不正な controlSeq（RangeError）では通知しない", () => {
+    const store = new ControlStore();
+    let calls = 0;
+    store.subscribe(() => {
+      calls += 1;
+    });
+    expect(() => store.applyControl(Number.NaN, ALL)).toThrow(RangeError);
+    expect(calls).toBe(0);
+  });
+
+  it("TC-127: 解除した通知先は呼ばれず、解除を2回呼んでもよい", () => {
+    const store = new ControlStore();
+    let first = 0;
+    let second = 0;
+    const unsubscribe = store.subscribe(() => {
+      first += 1;
+    });
+    store.subscribe(() => {
+      second += 1;
+    });
+
+    unsubscribe();
+    unsubscribe();
+    store.applyControl(1, ALL);
+    expect(first).toBe(0);
+    expect(second).toBe(1);
+  });
+
+  it("TC-127: 通知先が例外を投げても、状態は更新され、他の通知先へ通知し、例外は onListenerError に渡る", () => {
+    const errors: unknown[] = [];
+    const store = new ControlStore((error) => errors.push(error));
+    const failure = new Error("listener failed");
+    let after = 0;
+    store.subscribe(() => {
+      throw failure;
+    });
+    store.subscribe(() => {
+      after += 1;
+    });
+
+    expect(store.applyControl(1, ALL)).toBe(true);
+    expect(store.getControlSeq()).toBe(1);
+    expect(store.getControl()).toBe(ALL);
+    expect(after).toBe(1);
+    expect(errors).toEqual([failure]);
+  });
+
+  it("TC-127: onListenerError を省略した場合や、onListenerError が例外を投げた場合も、applyControl に伝わらない", () => {
+    const silent = new ControlStore();
+    silent.subscribe(() => {
+      throw new Error("listener failed");
+    });
+    expect(silent.applyControl(1, ALL)).toBe(true);
+
+    const throwing = new ControlStore(() => {
+      throw new Error("handler failed");
+    });
+    let after = 0;
+    throwing.subscribe(() => {
+      throw new Error("listener failed");
+    });
+    throwing.subscribe(() => {
+      after += 1;
+    });
+    expect(throwing.applyControl(1, ALL)).toBe(true);
+    expect(after).toBe(1);
+  });
+
+  it("TC-127: 通知中に解除された通知先は呼ばれず、通知中に追加された通知先は今回は呼ばれない", () => {
+    const store = new ControlStore();
+    const calls: string[] = [];
+    let unsubscribeB: () => void = () => { };
+    const unsubscribeA = store.subscribe(() => {
+      calls.push("a");
+      unsubscribeB();
+      unsubscribeA();
+      store.subscribe(() => {
+        calls.push("c");
+      });
+    });
+    unsubscribeB = store.subscribe(() => {
+      calls.push("b");
+    });
+
+    store.applyControl(1, ALL);
+    expect(calls).toEqual(["a"]);
+
+    calls.length = 0;
+    store.applyControl(2, ALL);
+    expect(calls).toEqual(["c"]);
+  });
+
+  it("TC-127: subscribe と getSnapshot は、メソッドを取り出して呼んでも動く", () => {
+    const store = new ControlStore();
+    const { subscribe, getSnapshot } = store;
+    let calls = 0;
+    const unsubscribe = subscribe(() => {
+      calls += 1;
+    });
+
+    store.applyControl(1, TYPES);
+    expect(getSnapshot()).toBe(TYPES);
+    expect(calls).toBe(1);
+    unsubscribe();
+  });
+});
