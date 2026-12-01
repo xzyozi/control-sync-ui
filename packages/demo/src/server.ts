@@ -8,7 +8,6 @@ import {
   type RelayServer,
   type RelayServerOptions,
   type ServerResponseLike,
-  roomKeyString,
   startRelayServer,
 } from "@csu/relay";
 import {
@@ -186,12 +185,9 @@ export async function startDemoServer(
     context?: Parameters<RelayCore["getControl"]>[3],
   ): string => {
     const tenantId = context?.principal?.tenantId ?? context?.tenantId;
-    // relay 本体と同じキー形式にそろえ、tenantId / roomId に区切り文字が含まれても衝突させない。
-    return roomKeyString({
-      tenantId:
-        tenantId !== undefined && tenantId.length > 0 ? tenantId : undefined,
-      roomId,
-    });
+    return tenantId !== undefined && tenantId.length > 0
+      ? `${tenantId}::${roomId}`
+      : roomId;
   };
 
   const getCounter = (

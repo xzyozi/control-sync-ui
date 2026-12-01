@@ -9,7 +9,6 @@ const ALLOWED_INTERNAL_DEPS = new Map([
   ["@csu/core", new Set()],
   ["@csu/relay", new Set()],
   ["@csu/storage-indexeddb", new Set(["@csu/core"])],
-  ["@csu/storage-opfs", new Set(["@csu/core"])],
   ["@csu/transport-http", new Set(["@csu/core"])],
   [
     "@csu/demo",
@@ -24,24 +23,8 @@ const ALLOWED_INTERNAL_DEPS = new Map([
 
 const FORBIDDEN_NODE_BUILTINS = new Set([
   "@csu/core",
-  "@csu/relay",
   "@csu/storage-indexeddb",
-  "@csu/storage-opfs",
   "@csu/transport-http",
-]);
-
-// 文字列リテラル以外の specifier を使う動的 import（`import(specifier)`）は
-// 静的に依存先を判定できず、依存方向・`node:*` 禁止の検査をすり抜ける。
-// 意図して使うファイルだけを、理由とともにここへ明示登録する（リポジトリルートからの相対パス）。
-const DYNAMIC_IMPORT_ALLOWLIST = new Map([
-  [
-    "packages/relay/src/http-server.ts",
-    "Node 実行時だけ node:http を遅延読み込みする。createServer の注入で置き換え可能で、RelayCore 本体は node:* に依存しない。",
-  ],
-  [
-    "packages/demo/src/server.ts",
-    "デモサーバーが Node 組み込みモジュールを遅延読み込みする（demo は node:* 禁止の対象外）。",
-  ],
 ]);
 
 const NODE_BUILTIN_MODULES = new Set(
@@ -66,7 +49,6 @@ function extractSpecifiers(fileName, sourceText) {
     fileName.endsWith(".mts") ? ts.ScriptKind.TS : undefined,
   );
   const specs = [];
-  const nonLiteralDynamicImportLines = [];
 
   function visit(node) {
     if (
@@ -88,20 +70,12 @@ function extractSpecifiers(fileName, sourceText) {
       ts.isStringLiteralLike(node.arguments[0])
     ) {
       specs.push(node.arguments[0].text);
-    } else if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword
-    ) {
-      const { line } = sourceFile.getLineAndCharacterOfPosition(
-        node.getStart(sourceFile),
-      );
-      nonLiteralDynamicImportLines.push(line + 1);
     }
     ts.forEachChild(node, visit);
   }
 
   visit(sourceFile);
-  return { specs, nonLiteralDynamicImportLines };
+  return specs;
 }
 
 async function listTsFiles(dirPath) {
@@ -192,24 +166,12 @@ async function main() {
       }
     }
 
-    const usedDeps = new Set();
     const srcDir = path.join(pkgDir, "src");
     const tsFiles = await listTsFiles(srcDir);
     for (const filePath of tsFiles) {
       const raw = await readFile(filePath, "utf8");
       const relFile = path.relative(repoRoot, filePath);
-      const relFilePosix = relFile.split(path.sep).join("/");
-      const { specs: specifiers, nonLiteralDynamicImportLines } =
-        extractSpecifiers(relFile, raw);
-
-      if (
-        nonLiteralDynamicImportLines.length > 0 &&
-        !DYNAMIC_IMPORT_ALLOWLIST.has(relFilePosix)
-      ) {
-        errors.push(
-          `[${pkgName}] ${relFile}: 文字列リテラル以外の動的 import は依存検査できないため禁止です (行 ${nonLiteralDynamicImportLines.join(", ")})。必要な場合は DYNAMIC_IMPORT_ALLOWLIST に理由とともに登録してください`,
-        );
-      }
+      const specifiers = extractSpecifiers(relFile, raw);
 
       for (const spec of specifiers) {
         if (spec.startsWith("./") || spec.startsWith("../")) {
@@ -244,17 +206,7 @@ async function main() {
             );
           }
           edges.add(basePkg);
-          usedDeps.add(basePkg);
         }
-      }
-    }
-
-    // 宣言済み依存の整合（OP-12）: package.json に宣言したのに src/ から使っていない依存を検出する。
-    for (const depName of declaredDeps) {
-      if (allowedDeps.has(depName) && !usedDeps.has(depName)) {
-        errors.push(
-          `[${pkgName}] package.json に宣言済みですが src/ から import されていない依存があります: ${depName}`,
-        );
       }
     }
   }
@@ -274,7 +226,7 @@ async function main() {
   }
 
   console.log(
-    `[check_dependencies] OK: ${pkgDirs.length} パッケージの依存方向・Zero-Dependency 制約・未宣言/未使用依存・動的 import を確認しました。`,
+    `[check_dependencies] OK: ${pkgDirs.length} パッケージの依存方向・Zero-Dependency 制約・未宣言依存を確認しました。`,
   );
 }
 

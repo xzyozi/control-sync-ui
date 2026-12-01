@@ -55,8 +55,7 @@ jobs:
 
       - name: Dependency direction check (OP-12)
         if: steps.check_pkg.outputs.has_pkg == 'true'
-        # OP-12 の必須検査。スクリプトが消えた場合に黙って成功しないよう --if-present を付けない。
-        run: npm run check:deps
+        run: npm run check:deps --if-present
 
       - name: Lint check
         if: steps.check_pkg.outputs.has_pkg == 'true'

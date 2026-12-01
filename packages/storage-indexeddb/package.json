@@ -1,6 +1,6 @@
 {
   "name": "@csu/storage-indexeddb",
-  "version": "0.2.1",
+  "version": "0.2.0",
   "private": true,
   "description": "StoragePort の IndexedDB 実装（DS 準拠）",
   "type": "module",

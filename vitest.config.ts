@@ -11,9 +11,6 @@ export default defineConfig({
       "@csu/storage-indexeddb": fileURLToPath(
         new URL("./packages/storage-indexeddb/src/index.ts", import.meta.url),
       ),
-      "@csu/storage-opfs": fileURLToPath(
-        new URL("./packages/storage-opfs/src/index.ts", import.meta.url),
-      ),
       "@csu/transport-http": fileURLToPath(
         new URL("./packages/transport-http/src/index.ts", import.meta.url),
       ),

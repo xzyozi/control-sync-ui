@@ -85,11 +85,6 @@ export type InvariantDecision =
   | { readonly valid: true }
   | { readonly valid: false; readonly message: string };
 
-/**
- * 不変条件フック。同期で判定すること。
- * `{ valid: false }` を返すか例外を投げると 422 `INVARIANT_VIOLATION` で拒否する。
- * Promise を返すフックは結果を待てないため、同じく 422 で拒否する（fail-closed）。
- */
 export type RelayInvariantHook<T> =
   | ((context: T) => InvariantDecision | undefined)
   | ((context: T) => void);

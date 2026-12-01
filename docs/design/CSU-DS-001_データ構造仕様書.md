@@ -5,9 +5,9 @@ document_number: "CSU-DS-001"
 document_role: "normative"
 ssot_scope: "persistent_data"
 status: "approved"
-version: "1.3"
+version: "1.1"
 created_at: "2026-11-28"
-updated_at: "2026-11-30"
+updated_at: "2026-11-28"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "対象端末が IndexedDB に保存するイベントログと送信状態のスキーマ、書き込みの原子性、複数タブでの排他、スキーマ移行を定義し、復元の不整合を防ぐため"
@@ -44,7 +44,7 @@ related_documents:
 - **DDとの関係**: `StoragePort` の呼び出し順序と失敗時の動作は DD（F-001）を正本とし、本書は保存形式と永続化契約を定義する。
 - **BDとの関係**: `StoragePort` の責務（追記、順序付きの読み出し、送信状態の更新）は BD（C-005、D-03）を正本とする。
 - **IFとの関係**: サーバーへ送る形式は [IF/API仕様書](./CSU-IF-001_IF仕様書.md) を正本とする。外部から受け取った値のうち、保存するのは、サーバーが付けた `eventSeq` だけである。
-- **責務の対象外**: スナップショット、ログの圧縮（#6）、スキーマのアップキャスト（#7）。OPFS の保存形式と、OPFS 実装の `payload` の圧縮（`PayloadCodec`、#5）は 4.2 で定める。
+- **責務の対象外**: スナップショット、ログの圧縮（#6）、OPFS（#5）、スキーマのアップキャスト（#7）。
 - **矛盾時の扱い**: 該当する `ssot_scope` の正本を更新し、関連文書を追従させる。
 
 ### 1.3 ファイル配置および階層構造
@@ -177,31 +177,6 @@ IndexedDB は、ファイルのような一時ファイルと置換を使わな�
 - **旧バージョン互換**: v0.1 は版が1つだけで、変換のルールはない。互換性の範囲を広げる変更（アップキャスト）は #7 で定める。
 - **後方互換性維持**: 新しいフィールドを追加する場合は、未定義のフィールドを持つレコードを読み出したときに、既定値で補う。この方針を、移行の仕様として #7 で具体化する。
 
-### 4.2 OPFS 実装の保存形式（`storage-opfs`、#5）
-
-`StoragePort` の契約（追記専用、`localSeq` の順の読み出し、`PENDING` → `SENT` の一方向更新、`DuplicateEventError`）は、IndexedDB 実装と同じである。フィールドの意味は 2.2 と同じで、保存の物理形式だけが異なる。
-
-| ファイル         | 内容                                                                                                                                                                                                                        | 更新の方法                               |
-| :--------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------- |
-| `meta.json`      | `{"storageVersion":"1"}`。identity 以外の `PayloadCodec` では、任意項目 `payloadCodec`（コーデック名）を加える（例: `{"storageVersion":"1","payloadCodec":"gzip+base64"}`）。                                               | 新規作成時に 1 回だけ書く。              |
-| `events.jsonl`   | `events` の 1 件を、1 行の JSON（`localSeq`、`eventId`、`roomId`、`payload`、`createdAt`）で持つ。`localSeq` は行ごとに増える。identity 以外の `PayloadCodec` では、`payload` の代わりに `payloadEncoded`（文字列）を持つ。 | 末尾への追記だけで、更新と削除をしない。 |
-| `delivery.jsonl` | `SENT` へ遷移したイベントを、1 行の JSON（`eventId`、`eventSeq`、`updatedAt`）で持つ。                                                                                                                                      | 末尾への追記だけ。                       |
-
-- **配置**: OPFS のルート直下の `csu-sync` ディレクトリ（`dirName` で変更できる）。ファイルは UTF-8、行の区切りは LF。
-- **`PENDING` の表し方**: `delivery.jsonl` に記録のない `events` のイベントを `PENDING` とする。`delivery` の `PENDING` レコードを持たないので、`events` と `delivery` の同時作成（3.1）は、`events.jsonl` への 1 回の書き込みで満たす。
-- **原子性**: 追記は、1 行を `createWritable({ keepExistingData: true })` で末尾に書き、`close()` が成功したときだけ確定する（失敗すると、元の内容のまま残る）。呼び出し元への成功の通知は、`close()` の成功後に行う。
-- **排他**: 同じインスタンスの操作は、直列に実行する。複数のタブの調停は、IndexedDB 実装と同じく OP-09 で管理し、1 つの `targetId` につき 1 つのタブだけを前提とする。他タブの書き込みは、読み込み済みの状態に反映しない。
-- **版の検証**: `meta.json` が無く、`events.jsonl` と `delivery.jsonl` も無い場合だけ、新規作成する。`storageVersion` が `"1"` 以外なら、データを変更せずエラー停止する（4.1 と同じ）。
-- **`PayloadCodec`（#5）**: `payload` を `JSON.stringify` した文字列と、`events.jsonl` の 1 行に書ける文字列とを相互に変換する（`name`、`encode`、`decode`）。`OpfsStorageOptions.payloadCodec` で指定し、省略時は `identityPayloadCodec`（`name` は `"identity"`）とする。
-  - **identity**: `payload` をそのまま JSON で保存する従来の形式を使う。`meta.json` に `payloadCodec` を書かないため、保存結果は Rev.1.2 の形式と同一である。
-  - **組み込みの圧縮**: `createCompressionPayloadCodec(format)` は、`format`（`"gzip"` または `"deflate"`、既定 `"gzip"`）で圧縮し、base64 の文字列にする。`name` は `"gzip+base64"` または `"deflate+base64"`。グローバルの `CompressionStream`、`DecompressionStream`、`TextEncoder`、`TextDecoder`、`btoa`、`atob` だけを使い、いずれかが無い環境では生成時にエラーとする。
-  - **書き込み**: identity 以外では、`payloadEncoded` に `encode(JSON.stringify(payload))` の結果を保存する。
-  - **読み込み**: identity 以外では、`payloadEncoded` を `decode` して `JSON.parse` し、`payload` と同じ検証（オブジェクトで、`type` が文字列）を行う。
-  - **互換性**: `storageVersion` は `"1"` のままとする。`payloadCodec` の無い既存の `meta.json` は `"identity"` とみなすため、Rev.1.2 の形式のデータはそのまま読める。`payloadCodec` を知らない旧実装が `payloadEncoded` の行を読むと、`payload` が無いため `StorageCorruptionError` になり、データを変更せずに停止する（安全側）。
-  - **コーデックの不一致**: 既存のデータを開くとき、`meta.json` の `payloadCodec`（無ければ `"identity"`）と、指定したコーデックの `name` が異なる場合は、データを変更せず `PayloadCodecMismatchError`（保存済みの名前 `storedCodec` と、指定の名前 `expectedCodec` を持つ）でエラー停止する。コーデックの変更（既存データの再エンコード）は提供しない。
-- **破損の検出**: 次の場合は `StorageCorruptionError` でエラー停止する。`meta.json` が無いのにデータがある。行が JSON として読めない、またはファイルの末尾が改行で終わらない。`localSeq` が増えない。`eventId` が重複する。`delivery.jsonl` が、`events.jsonl` に無い `eventId` を指す。`meta.json` の `payloadCodec` が文字列でない。identity 以外で、`payloadEncoded` が無い、`decode` に失敗する、または復号した結果が JSON として読めない。
-- **既知の制限**: 追記のたびにファイル全体を書き換える（メインスレッドの `createWritable` の仕様）ため、ログが大きいほど追記が遅くなる。ログの圧縮は #6 で扱う。IndexedDB と OPFS のあいだのデータ移行は提供しない。
-
 ---
 
 ## 5. 作成完了チェック
@@ -220,9 +195,7 @@ IndexedDB は、ファイルのような一時ファイルと置換を使わな�
 
 ## 6. 改訂履歴 (Change Log)
 
-| 版数    | 改訂日     | 変更者 | 変更内容・変更理由 (Why)                                                                                                                                                                                                                                                                                                                            |
-| :------ | :--------- | :----- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rev.1.0 | 2026-11-28 | xzyozi | 新規作成（初版制定）。BD が「DS で定める」とした、イベントログの保存形式と、原子性・排他の契約を確定。                                                                                                                                                                                                                                              |
-| Rev.1.1 | 2026-11-28 | xzyozi | `markSent` の仕様（冪等、未知の ID はエラー、メモリ実装は `updatedAt` を持たない）を追記。二重追記は、アダプターが `ConstraintError` を `StoragePort` の契約（`DuplicateEventError`）に変換することを明記（TEST の TC-202 と整合）。                                                                                                                |
-| Rev.1.2 | 2026-11-30 | xzyozi | #5 の OPFS 実装（`storage-opfs`）に合わせて 4.2 を追加。`StoragePort` の契約は変えず、OPFS の保存形式（`meta.json`、`events.jsonl`、`delivery.jsonl`）、原子性、破損の検出を定めた。`PayloadCodec` は対象外のまま。                                                                                                                                 |
-| Rev.1.3 | 2026-11-30 | xzyozi | #5 の残り（`PayloadCodec`）に合わせて 4.2 を更新。`meta.json` の任意項目 `payloadCodec`、`events.jsonl` の `payloadEncoded`、組み込みの圧縮コーデック、既存データ（`payloadCodec` なし）の互換性、コーデック不一致時の停止（`PayloadCodecMismatchError`）を定め、1.2 の責務の対象外から `PayloadCodec` を外した。`storageVersion` は `"1"` のまま。 |
+| 版数    | 改訂日     | 変更者 | 変更内容・変更理由 (Why)                                                                                                                                                                                                             |
+| :------ | :--------- | :----- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rev.1.0 | 2026-11-28 | xzyozi | 新規作成（初版制定）。BD が「DS で定める」とした、イベントログの保存形式と、原子性・排他の契約を確定。                                                                                                                               |
+| Rev.1.1 | 2026-11-28 | xzyozi | `markSent` の仕様（冪等、未知の ID はエラー、メモリ実装は `updatedAt` を持たない）を追記。二重追記は、アダプターが `ConstraintError` を `StoragePort` の契約（`DuplicateEventError`）に変換することを明記（TEST の TC-202 と整合）。 |
