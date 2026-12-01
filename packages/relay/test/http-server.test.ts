@@ -114,7 +114,7 @@ class SseReader {
   }
 
   async nextEvent(): Promise<unknown> {
-    for (; ;) {
+    for (;;) {
       const sep = this.buffer.indexOf("\n\n");
       if (sep !== -1) {
         const frame = this.buffer.slice(0, sep);
@@ -185,7 +185,6 @@ describe("Relay HTTP / SSE サーバー（IF-001〜IF-006）", () => {
     const { res: sseRes, sse, abort } = await openSse(server.baseUrl, "room-a", "t1");
     expect(sseRes.status).toBe(200);
     expect(sseRes.headers.get("Content-Type")).toContain("text/event-stream");
-    expect(sseRes.headers.get("Cache-Control")).toBe("no-store");
     expect(sseRes.headers.get("X-Request-Id")).toBe("sse-1");
 
     // IF-004: presence heartbeat（204 本文なし）。

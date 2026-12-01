@@ -5,9 +5,9 @@ document_number: "CSU-IF-001"
 document_role: "normative"
 ssot_scope: "external_interface"
 status: "approved"
-version: "1.8"
+version: "1.7"
 created_at: "2026-11-26"
-updated_at: "2026-11-30"
+updated_at: "2026-11-28"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "対象端末、外部PC、サーバーのあいだで合意する接続契約（HTTP と SSE のメッセージ、エラー、バージョン管理）を定義し、境界を越える受け渡しの不整合を防ぐため"
@@ -114,7 +114,7 @@ IF-005 の更新が lease heartbeat に当たる。IF-004（presence heartbeat�
 | :----------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 認証方式           | オプションの `authenticate` フック（#8）により Bearer トークン（HTTP: `Authorization: Bearer`、SSE: `token` クエリ）または Cookie（`withCredentials`）で主体（`RelayPrincipal`）を解決する。省略時は v0.1 互換の認証なしモードとして動作する。 |
 | 認可（権限）単位   | テナント物理分離（`tenantId` 単位の Room 隔離）、Room アクセス許可（`allowedRoomIds`）、アクターなりすまし防止（`targetIds` / `operatorIds`）、任意判定（`authorize` フック）、および lease 排他制御。 |
-| 不変条件検証       | `onValidatePushEvents` / `onValidateChangeControl` / `onValidateLease` フックにより、Mutation 適用前にビジネスルールを検証し、違反時は状態を変更せず `INVARIANT_VIOLATION`（422）で拒否する。フックは同期関数として判定する。Promise を返すフックは結果を待てないため、違反の見逃しを防ぐ目的で `INVARIANT_VIOLATION`（422）で拒否する。 |
+| 不変条件検証       | `onValidatePushEvents` / `onValidateChangeControl` / `onValidateLease` フックにより、Mutation 適用前にビジネスルールを検証し、違反時は状態を変更せず `INVARIANT_VIOLATION`（422）で拒否する。 |
 | 資格情報の管理     | トークン発行・検証ロジックおよび署名鍵は親プロジェクト（`authenticate` / `authToken` 供給元）が管理し、リポジトリやログには保持しない。TLS 終端はリバースプロキシ層で実施する。                |
 | 権限不足・認証失敗 | 認証欠落・不正は `UNAUTHORIZED`（401）、認可拒否・テナント要件違反は `FORBIDDEN`（403）、lease 未保持は `LOCK_NOT_HELD`（403）を返す。                                                         |
 
@@ -398,4 +398,3 @@ IF-005 の更新が lease heartbeat に当たる。IF-004（presence heartbeat�
 | Rev.1.5 | 2026-11-28 | xzyozi | IF-002 の冪等性の単位を `(targetId, eventId)` の組に変更。IF-006 の冪等性は、成功した応答だけを保持し、クライアントが IF-006 を同時に1件だけ再試行する前提を明記（DD F-005 と対応）。                                                                                                                                                                                                                                                                                                                           |
 | Rev.1.6 | 2026-11-28 | xzyozi | レビュー指摘（#25）を反映し、§2.2 にクライアント側の通信アダプター固有のエラーコード（`INVALID_RESPONSE`、`HTTP_<status>`）がサーバー契約とは別分類である旨を注記。 |
 | Rev.1.7 | 2026-11-28 | xzyozi | #8 対応として認証（`UNAUTHORIZED` 401）・認可（`FORBIDDEN` 403）・テナント分離・Mutation 不変条件検証（`INVARIANT_VIOLATION` 422）・SSE/HTTP のトークン受け渡し契約を追加。 |
-| Rev.1.8 | 2026-11-30 | xzyozi | 不変条件検証フックは同期関数で判定し、Promise を返すフックは INVARIANT_VIOLATION（422）で拒否することを §3 に追記（fail-open の防止）。 |
