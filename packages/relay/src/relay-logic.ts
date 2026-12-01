@@ -24,6 +24,14 @@ import { isRecord, requireSeq, requireString } from "./validation.js";
 
 declare const console: { error: (...data: unknown[]) => void };
 
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
 export interface LeaseTransitionPlan {
   readonly nextControlSeq: number;
   readonly nextControl: ControlState;
@@ -259,12 +267,23 @@ export class RelayRuntime {
           : "invariant violation";
       throw new RelayError("INVARIANT_VIOLATION", message);
     }
-    if (
-      isRecord(result) &&
-      result.valid === false &&
-      typeof result.message === "string"
-    ) {
-      throw new RelayError("INVARIANT_VIOLATION", result.message);
+    // 不変条件フックは同期で判定する。Promise を返すフックは結果を待てず、
+    // 違反を見逃して Mutation を適用してしまう（fail-open）ため、拒否する。
+    if (isThenable(result)) {
+      // 未処理の rejection を残さない。
+      result.then(undefined, () => undefined);
+      throw new RelayError(
+        "INVARIANT_VIOLATION",
+        "invariant hook must be synchronous (a Promise was returned)",
+      );
+    }
+    if (isRecord(result) && result.valid === false) {
+      throw new RelayError(
+        "INVARIANT_VIOLATION",
+        typeof result.message === "string" && result.message.length > 0
+          ? result.message
+          : "invariant violation",
+      );
     }
   }
 

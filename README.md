@@ -4,13 +4,14 @@
 
 ## パッケージ構成
 
-| パッケージ | 役割 |
-| :--- | :--- |
-| `@csu/core` (`packages/core`) | 純粋 TypeScript コア（Domain Store / Control Store / Reactive Outbox / Sync Engine / `StoragePort` / `TransportPort`）。ブラウザ API・外部依存なし |
-| `@csu/storage-indexeddb` (`packages/storage-indexeddb`) | `StoragePort` の IndexedDB 実装（原子的追記・`storageVersion` 検証） |
-| `@csu/transport-http` (`packages/transport-http`) | `TransportPort` の HTTP / SSE（`fetch` / `EventSource`）実装 |
-| `@csu/relay` (`packages/relay`) | 検証・参照用リレーサーバー（Room / テナント分離・`controlSeq` 発行・lease / presence 判定・認証認可 / 不変条件検証フック・`RelayStorePort` による永続層差し替え・HTTP / SSE 層） |
-| `@csu/demo` (`packages/demo`) | 2画面（対象端末・外部PC）動作確認用デモアプリ・4パッケージ結合テスト・Chromium E2E |
+| パッケージ                                              | 役割                                                                                                                                                                             |
+| :------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@csu/core` (`packages/core`)                           | 純粋 TypeScript コア（Domain Store / Control Store / Reactive Outbox / Sync Engine / `StoragePort` / `TransportPort`）。ブラウザ API・外部依存なし                               |
+| `@csu/storage-indexeddb` (`packages/storage-indexeddb`) | `StoragePort` の IndexedDB 実装（原子的追記・`storageVersion` 検証）                                                                                                             |
+| `@csu/storage-opfs` (`packages/storage-opfs`)           | `StoragePort` の OPFS 実装（JSON Lines の追記・`storageVersion` 検証・破損検出）                                                                                                 |
+| `@csu/transport-http` (`packages/transport-http`)       | `TransportPort` の HTTP / SSE（`fetch` / `EventSource`）実装                                                                                                                     |
+| `@csu/relay` (`packages/relay`)                         | 検証・参照用リレーサーバー（Room / テナント分離・`controlSeq` 発行・lease / presence 判定・認証認可 / 不変条件検証フック・`RelayStorePort` による永続層差し替え・HTTP / SSE 層） |
+| `@csu/demo` (`packages/demo`)                           | 2画面（対象端末・外部PC）動作確認用デモアプリ・4パッケージ結合テスト・Chromium E2E                                                                                               |
 
 ## 検証・ビルド
 
