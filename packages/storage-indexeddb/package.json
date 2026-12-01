@@ -1,6 +1,6 @@
 {
   "name": "@csu/storage-indexeddb",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "StoragePort の IndexedDB 実装（DS 準拠）",
   "type": "module",
@@ -17,7 +17,9 @@
   "engines": {
     "node": ">=20"
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -b tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"

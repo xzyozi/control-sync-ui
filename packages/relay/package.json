@@ -1,6 +1,6 @@
 {
   "name": "@csu/relay",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "状態同期基盤のサーバー側ロジック（v0.1 の参照実装。core には依存しない）",
   "type": "module",
@@ -17,7 +17,9 @@
   "engines": {
     "node": ">=20"
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"
