@@ -4,9 +4,7 @@
   "private": true,
   "description": "UI非依存の状態同期基盤（v0.1 MVP）",
   "type": "module",
-  "workspaces": [
-    "packages/*"
-  ],
+  "workspaces": ["packages/*"],
   "scripts": {
     "check:deps": "node .github/scripts/check_dependencies.mjs",
     "lint": "biome lint .",
