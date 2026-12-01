@@ -596,7 +596,7 @@ export function createRelayHandler(
 
     const headers: Record<string, string> = {
       "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache",
+      "Cache-Control": "no-store",
       Connection: "keep-alive",
       "X-Content-Type-Options": "nosniff",
       ...(isSafeHeaderValue(env.requestId)
