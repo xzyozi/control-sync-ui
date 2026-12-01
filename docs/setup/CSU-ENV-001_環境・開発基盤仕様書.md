@@ -5,9 +5,9 @@ document_number: "CSU-ENV-001"
 document_role: "normative"
 ssot_scope: "environment"
 status: "approved"
-version: "1.11"
+version: "1.12"
 created_at: "2026-11-28"
-updated_at: "2026-11-29"
+updated_at: "2026-11-30"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "状態同期基盤（v0.1 MVP）の開発・検証環境について、変更できない条件と、品質ゲートの実行条件・合格基準を定義するため"
@@ -60,7 +60,7 @@ related_documents:
 
 - **ツール**: Biome（lint。書式の検査は現在無効で、§4.4 を参照）、TypeScript（型検査とビルド）、Vitest（単体テスト）。雛形は `templates/typescript/` に従う（[手順書](./typescript_setup.md)）。
 - **依存管理**: [依存管理](./dependency_management.md) に従う。`package-lock.json` は、必ず Git の追跡対象にする（CI の `npm ci` に必須）。この規則は本書を正本とし、手順書は本書を参照する。
-- **`core`・`relay` の依存と依存方向**: `core` と `relay` はランタイムの依存パッケージを持たない（`devDependencies` のみ許可）。また、`tsconfig.base.json` の `lib` に DOM を含めないため、`core` が DOM に依存すると、型検査（QG-002）で失敗する。各パッケージの `package.json` 依存および `src/` 内の import 方向・`node:*` 禁止制約は、`npm run check:deps`（OP-12）で機械的に検証する。
+- **`core`・`relay` の依存と依存方向**: `core` と `relay` はランタイムの依存パッケージを持たない（`devDependencies` のみ許可）。また、`tsconfig.base.json` の `lib` に DOM を含めないため、`core` が DOM に依存すると、型検査（QG-002）で失敗する。各パッケージの `package.json` 依存および `src/` 内の import 方向・`node:*` 禁止制約（`core`・`relay`・`storage-indexeddb`・`transport-http`）・宣言済み依存の整合（未宣言の import と、宣言済みで未使用の依存の両方）は、`npm run check:deps`（OP-12）で機械的に検証する。文字列リテラル以外の動的 import は依存先を静的に判定できないため禁止し、意図して使うファイルだけを理由とともに `DYNAMIC_IMPORT_ALLOWLIST` に登録する（`relay/src/http-server.ts` の `node:http` 遅延読み込みなど）。
 
 ### 4.3 ビルド・パッケージング・配布
 
@@ -152,3 +152,4 @@ CI は、`main` と `develop` への `push` と `pull_request` で実行する�
 | Rev.1.9 | 2026-11-28 | xzyozi | §1 の対象範囲（5パッケージ）・§4.4 の `e2e.yml` 自動検証・§4.6 の `generate-lockfile.yml` 記述整理を反映し、v0.1.0 リリースに向けて status を `approved` へ更新。 |
 | Rev.1.10 | 2026-11-28 | xzyozi | #8 対応として §4.5 に認証トークンの注入方針（`authToken` / `authenticate`）と監査ログの秘密情報非出力を追記。 |
 | Rev.1.11 | 2026-11-29 | xzyozi | OP-12 対応として、パッケージ間の依存方向・Zero-Dependency・`node:*` 禁止を機械検証する `npm run check:deps`（`.github/scripts/check_dependencies.mjs`）を §4.2・§4.4（QG-001）・§5 に追記。 |
+| Rev.1.12 | 2026-11-30 | xzyozi | v0.2.0 レビュー指摘の反映として、§4.2 の `check:deps` の検査範囲に `relay` の `node:*` 禁止、宣言済みで未使用の依存の検出、非リテラル動的 import の許可リスト方式を追記。CI では `check:deps` を `--if-present` なしで必須実行する。 |
