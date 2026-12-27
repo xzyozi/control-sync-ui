@@ -1,4 +1,4 @@
-import type { Reducer, StoredEvent } from "@csu/core";
+import type { Reducer, StoredEvent } from "@xzyozi/csu-core";
 
 export const DEMO_SCHEMA_VERSION = "1";
 export const DEFAULT_DEMO_ROOM_ID = "room-demo";

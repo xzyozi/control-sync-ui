@@ -10,7 +10,7 @@ import {
   type StoredEvent,
   type TransportErrorCode,
   type TransportPort,
-} from "@csu/core";
+} from "@xzyozi/csu-core";
 import {
   EVENT_SOURCE_CLOSED,
   type AbortControllerConstructor,

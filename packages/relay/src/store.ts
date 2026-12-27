@@ -66,7 +66,7 @@ export type AppendEventsStoreResult =
     };
 
 /**
- * `@csu/relay` の永続化差し替えポート（#6 / 外部 DB・DAO 接続用）。
+ * `@xzyozi/csu-relay` の永続化差し替えポート（#6 / 外部 DB・DAO 接続用）。
  * SQLite / PostgreSQL / 外部 Python（`db-foundation-`）ブリッジ等の
  * 同期・非同期ストアをこのインターフェース経由で切り替えられる。
  *

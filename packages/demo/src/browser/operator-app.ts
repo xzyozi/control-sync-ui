@@ -1,4 +1,4 @@
-import type { SendFilter } from "@csu/core";
+import type { SendFilter } from "@xzyozi/csu-core";
 import {
   DEFAULT_DEMO_OPERATOR_ID,
   DEFAULT_DEMO_ROOM_ID,

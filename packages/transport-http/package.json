@@ -1,8 +1,16 @@
 {
-  "name": "@csu/transport-http",
-  "version": "0.2.1",
-  "private": true,
+  "name": "@xzyozi/csu-transport-http",
+  "version": "0.3.0",
   "description": "TransportPort の HTTP と SSE の実装（fetch と EventSource を使う）",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xzyozi/control-sync-ui.git",
+    "directory": "packages/transport-http"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -23,6 +31,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@csu/core": "file:../core"
+    "@xzyozi/csu-core": "^0.3.0"
   }
 }

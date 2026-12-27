@@ -1,9 +1,9 @@
 const IMPORT_MAP_HTML = `<script type="importmap">
 {
   "imports": {
-    "@csu/core": "/modules/core/index.js",
-    "@csu/storage-indexeddb": "/modules/storage-indexeddb/index.js",
-    "@csu/transport-http": "/modules/transport-http/index.js"
+    "@xzyozi/csu-core": "/modules/core/index.js",
+    "@xzyozi/csu-storage-indexeddb": "/modules/storage-indexeddb/index.js",
+    "@xzyozi/csu-transport-http": "/modules/transport-http/index.js"
   }
 }
 </script>`;

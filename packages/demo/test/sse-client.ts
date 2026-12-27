@@ -1,4 +1,4 @@
-import type { EventSourceLike, MessageEventLike } from "@csu/transport-http";
+import type { EventSourceLike, MessageEventLike } from "@xzyozi/csu-transport-http";
 
 interface StreamReaderLike {
   read(): Promise<{ done: boolean; value?: Uint8Array }>;

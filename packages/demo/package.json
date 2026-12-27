@@ -1,6 +1,6 @@
 {
-  "name": "@csu/demo",
-  "version": "0.2.1",
+  "name": "@xzyozi/csu-demo",
+  "version": "0.3.0",
   "private": true,
   "description": "2画面（対象端末・外部PC）動作確認用デモと結合・E2Eテスト",
   "type": "module",
@@ -23,9 +23,9 @@
     "start": "node dist/cli.js"
   },
   "dependencies": {
-    "@csu/core": "file:../core",
-    "@csu/relay": "file:../relay",
-    "@csu/storage-indexeddb": "file:../storage-indexeddb",
-    "@csu/transport-http": "file:../transport-http"
+    "@xzyozi/csu-core": "^0.3.0",
+    "@xzyozi/csu-relay": "^0.3.0",
+    "@xzyozi/csu-storage-indexeddb": "^0.3.0",
+    "@xzyozi/csu-transport-http": "^0.3.0"
   }
 }

@@ -1,8 +1,16 @@
 {
-  "name": "@csu/relay",
-  "version": "0.2.1",
-  "private": true,
+  "name": "@xzyozi/csu-relay",
+  "version": "0.3.0",
   "description": "状態同期基盤のサーバー側ロジック（v0.1 の参照実装。core には依存しない）",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xzyozi/control-sync-ui.git",
+    "directory": "packages/relay"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

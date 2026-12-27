@@ -49,10 +49,10 @@ const PARENT_APP_TS = `import {
   InMemoryStoragePort,
   type Reducer,
   type StoredEvent,
-} from "@csu/core";
-import { IndexedDbStoragePort } from "@csu/storage-indexeddb";
-import { HttpTransport } from "@csu/transport-http";
-import { RelayCore, startRelayServer } from "@csu/relay";
+} from "@xzyozi/csu-core";
+import { IndexedDbStoragePort } from "@xzyozi/csu-storage-indexeddb";
+import { HttpTransport } from "@xzyozi/csu-transport-http";
+import { RelayCore, startRelayServer } from "@xzyozi/csu-relay";
 
 function assertEqual<T>(actual: T, expected: T): void {
   if (actual !== expected) {
@@ -170,6 +170,74 @@ async function verifyParentMode(mode, parentPackageJson) {
   }
 }
 
+async function verifyTarballMode() {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "csu-parent-tarball-"));
+  const packDir = path.join(tmpDir, "tarballs");
+  const consumerDir = path.join(tmpDir, "consumer");
+  try {
+    await mkdir(packDir, { recursive: true });
+    await mkdir(path.join(consumerDir, "src"), { recursive: true });
+
+    const pkgDirs = [
+      "packages/core",
+      "packages/relay",
+      "packages/storage-indexeddb",
+      "packages/transport-http",
+    ];
+    const tarballs = {};
+    for (const rel of pkgDirs) {
+      const { stdout } = await run(
+        "npm",
+        ["pack", path.join(REPO_ROOT, rel), "--pack-destination", packDir],
+        REPO_ROOT,
+      );
+      const tgzName = stdout.trim().split("\n").pop();
+      tarballs[rel] = path.join(packDir, tgzName);
+    }
+
+    const parentPkg = {
+      name: "dummy-parent-tarball",
+      private: true,
+      type: "module",
+      dependencies: {
+        "@xzyozi/csu-core": `file:${tarballs["packages/core"]}`,
+        "@xzyozi/csu-relay": `file:${tarballs["packages/relay"]}`,
+        "@xzyozi/csu-storage-indexeddb": `file:${tarballs["packages/storage-indexeddb"]}`,
+        "@xzyozi/csu-transport-http": `file:${tarballs["packages/transport-http"]}`,
+      },
+      overrides: {
+        "@xzyozi/csu-core": `file:${tarballs["packages/core"]}`,
+      },
+    };
+    await writeFile(
+      path.join(consumerDir, "package.json"),
+      JSON.stringify(parentPkg, null, 2),
+      "utf-8",
+    );
+    await writeFile(
+      path.join(consumerDir, "tsconfig.json"),
+      JSON.stringify(PARENT_TSCONFIG, null, 2),
+      "utf-8",
+    );
+    await writeFile(path.join(consumerDir, "src/app.ts"), PARENT_APP_TS, "utf-8");
+
+    await run("npm", ["install", "--offline"], consumerDir);
+    await run(TSC_BIN, ["-p", "tsconfig.json"], consumerDir);
+    await run("node", ["dist/app.js"], consumerDir);
+    await esbuild({
+      entryPoints: [path.join(consumerDir, "src/app.ts")],
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      outfile: path.join(consumerDir, "dist/bundle.mjs"),
+    });
+    await run("node", ["dist/bundle.mjs"], consumerDir);
+    console.log("[package-integration] mode=tarball passed.");
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await verifyParentMode("workspaces", {
     name: "dummy-parent-workspaces",
@@ -177,26 +245,14 @@ async function main() {
     type: "module",
     workspaces: ["libs/control-sync-ui/packages/*"],
     dependencies: {
-      "@csu/core": "*",
-      "@csu/storage-indexeddb": "*",
-      "@csu/transport-http": "*",
-      "@csu/relay": "*",
+      "@xzyozi/csu-core": "*",
+      "@xzyozi/csu-storage-indexeddb": "*",
+      "@xzyozi/csu-transport-http": "*",
+      "@xzyozi/csu-relay": "*",
     },
   });
 
-  await verifyParentMode("file-deps", {
-    name: "dummy-parent-file",
-    private: true,
-    type: "module",
-    dependencies: {
-      "@csu/core": "file:libs/control-sync-ui/packages/core",
-      "@csu/storage-indexeddb":
-        "file:libs/control-sync-ui/packages/storage-indexeddb",
-      "@csu/transport-http":
-        "file:libs/control-sync-ui/packages/transport-http",
-      "@csu/relay": "file:libs/control-sync-ui/packages/relay",
-    },
-  });
+  await verifyTarballMode();
 
   assert.ok(true);
   console.log("[submodule-integration] All parent consumption checks passed.");

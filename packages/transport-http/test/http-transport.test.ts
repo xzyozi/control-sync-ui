@@ -2,7 +2,7 @@ import {
   TransportError,
   type ServerNotification,
   type StoredEvent,
-} from "@csu/core";
+} from "@xzyozi/csu-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   HttpTransport,
