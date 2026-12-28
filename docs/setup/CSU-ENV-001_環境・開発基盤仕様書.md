@@ -5,9 +5,9 @@ document_number: "CSU-ENV-001"
 document_role: "normative"
 ssot_scope: "environment"
 status: "approved"
-version: "1.12"
+version: "1.13"
 created_at: "2026-11-28"
-updated_at: "2026-11-30"
+updated_at: "2026-12-29"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "状態同期基盤（v0.1 MVP）の開発・検証環境について、変更できない条件と、品質ゲートの実行条件・合格基準を定義するため"
@@ -30,14 +30,14 @@ related_documents:
 
 - **目的**: 実装の合否を、同じ基準で判定できるようにする。BD と DD が参照する品質ゲートの、実行条件と合格基準を定める。
 - **対象環境**: ローカルの開発環境と、GitHub Actions の CI。
-- **対象範囲**: `core`、`storage-indexeddb`、`transport-http`、`relay`、`demo` の5パッケージ（BD §2.2）と、`docs/` 配下の文書。
-- **対象外**: 本番環境、公開の手順、親プロジェクト側の環境。
+- **対象範囲**: `core`、`storage-indexeddb`、`storage-opfs`、`transport-http`、`relay`、`demo` の6パッケージ（BD §2.2）と、`docs/` 配下の文書。
+- **対象外**: 本番環境、親プロジェクト側の環境。
 
 ## 2. ハード要件・制約
 
 - **必須プラットフォーム**: 特定の OS を要求しない。ローカルは macOS、Linux、Windows。CI は `ubuntu-latest`。
 - **互換性・契約**: `core` は、ブラウザ API とランタイムに依存しない（Zero-Dependency Core、CN-02）。`core` の単体検証は、ブラウザなしの Node で行える。
-- **サブモジュール**: 親プロジェクトに Git サブモジュールとして組み込まれる（要件定義書 §1）。親のバンドラ（Vite、Webpack、esbuild）に依存しない。
+- **配布・組み込み**: 親プロジェクトは GitHub Packages（`@xzyozi/csu-*`、[ADR-009](../adr/ADR-009_GitHubPackages配布への移行.md)）または Git サブモジュール（[ADR-008](../adr/ADR-008_サブモジュールとしての消費方式.md)）で取り込む。親のバンドラ（Vite、Webpack、esbuild）に依存しない。
 - **ネットワーク・アクセス制約**: パッケージの取得に、インターネットへの接続が必要。
 - **その他の制約**: パッケージマネージャーは npm または pnpm を使う（yarn は、公開直後のパッケージを避ける機能がないため使わない）。
 
@@ -65,10 +65,10 @@ related_documents:
 ### 4.3 ビルド・パッケージング・配布
 
 - **成果物**: 各パッケージの `npm run build` が、`dist/` に ESM（`.js` 拡張子付きの相対インポート）と型定義（`.d.ts`）を出力する。`dist/` は Git に含めない（[ADR-008](../adr/ADR-008_サブモジュールとしての消費方式.md)）。
-- **パッケージ契約**: `core`・`storage-indexeddb`・`transport-http`・`relay` は `package.json` で `exports`（`.` の `types` / `import` / `default`）・`sideEffects: false`・`engines`（`node >= 20`）を公開する。内部のパッケージ間依存は `file:../core` を用い、`file:` 参照時にも公開レジストリへ解決を試みない。
-- **配布・組み込み**: 親プロジェクトへは Git サブモジュールで組み込む。親はサブモジュール内で `npm ci && npm run build` を実行したうえで、**npm workspaces 併用**または **`file:` 依存**で各パッケージを参照する。具体的な手順は [サブモジュール統合手順書](../how-to/submodule_integration.md) を正本とする。npm レジストリへの公開は、v0.1 の対象外。
+- **パッケージ契約**: `core`・`storage-indexeddb`・`storage-opfs`・`transport-http`・`relay` は `@xzyozi/csu-*` スコープで `package.json` の `exports`（`.` の `types` / `import` / `default`）・`sideEffects: false`・`engines`（`node >= 20`）・`publishConfig.registry`（`https://npm.pkg.github.com`）を公開する。内部のパッケージ間依存は `"^<version>"` 形式を用いる（`demo` は `private: true`）。
+- **配布・組み込み**: 標準は GitHub Packages 経由のバージョン固定取り込みとする（[ADR-009](../adr/ADR-009_GitHubPackages配布への移行.md)、公開ワークフロー `.github/workflows/publish-packages.yml`）。Git サブモジュールで組み込む場合は [統合手順書](../how-to/submodule_integration.md)（[ADR-008](../adr/ADR-008_サブモジュールとしての消費方式.md)）を参照する。
 - **版の管理方針（リリース・タグ・互換性・破壊的変更）**:
-  - **Git タグとリリース版**: リリース時は [リリース運用手順書](../how-to/release_branch_operation.md) に従い `main` へ反映したうえで `v<MAJOR>.<MINOR>.<PATCH>`（例: `v0.1.0`）のタグを付与する。ワークスペース内の `@csu/*` 各パッケージの `package.json` の `version` は同一値に揃える。親プロジェクトは原則としてリリース済みタグへピン留めして利用する。
+  - **Git タグとリリース版**: リリース時は [リリース運用手順書](../how-to/release_branch_operation.md) に従い `main` へ反映したうえで `v<MAJOR>.<MINOR>.<PATCH>`（例: `v0.3.0`）のタグを付与する。ワークスペース内の `@xzyozi/csu-*` 各パッケージの `package.json` の `version` は同一値に揃える。親プロジェクトは原則としてリリース済みタグ・公開版へピン留めして利用する。
   - **破壊的変更の扱い**: 公開 API（`exports`・`StoragePort` / `TransportPort` 契約）・通信プロトコル・永続化スキーマのいずれかに破壊的変更を加える場合は、設計正本（IF / DD / DS / ENV）および必要な ADR を先に更新し、`0.x` 系では `MINOR`（`1.0.0` 以降は `MAJOR`）を上げて移行手順を明記する。
   - **`schemaVersion`（通信契約）の互換性**: v0.1 では `"1"` の厳格一致とし、不一致時は状態を変更せず `SCHEMA_VERSION_MISMATCH` で安全停止する（[IF §5](../design/CSU-IF-001_IF仕様書.md)、[DD §2.3](../design/CSU-DD-001_詳細設計書.md)）。非互換なメッセージ変更時は `schemaVersion` を更新し、互換変換（アップキャスター等）は #7 で扱う。
   - **`storageVersion`（永続化形式）の互換性**: v0.1 では `STORAGE_VERSION = "1"` / `DB_SCHEMA_VERSION = 1` とし、上位版・不一致時はデータを変更せず `UnsupportedStorageVersionError` で安全停止する（[DS §4.1](../design/CSU-DS-001_データ構造仕様書.md)）。移行導入時は DS §4.1 の移行表を先に更新する。
@@ -88,7 +88,7 @@ CI は、`main` と `develop` への `push` と `pull_request` で実行する�
 | QG-007   | レビュー         | PR のレビュー（人手）                                                                         | すべての PR。                                                          | 指摘への対応が済み、承認されている。       |
 
 - ルートに `package.json` があるため、QG-001〜QG-004 は有効である（`ci-typescript.yml` の仕様）。
-- **パッケージの構成**（[要件定義書](../features/CSU-REQ-001_最小要件定義書.md) の OP-11、OP-08）: npm ワークスペース（`packages/*`）で構成する。パッケージは、`core`、`storage-indexeddb`、`transport-http`、`relay`、`demo` の5つで、実装する時点で追加する。ルートに共通設定（`biome.json`、`tsconfig.base.json`、`vitest.config.ts`）を置き、各パッケージが `typecheck` と `build` のスクリプトを持つ。
+- **パッケージの構成**（[要件定義書](../features/CSU-REQ-001_最小要件定義書.md) の OP-11、OP-08）: npm ワークスペース（`packages/*`）で構成する。パッケージは、`core`、`storage-indexeddb`、`storage-opfs`、`transport-http`、`relay`、`demo` の6つで、公開スコープは `@xzyozi/csu-*`（`demo` は `private`）。ルートに共通設定（`biome.json`、`tsconfig.base.json`、`vitest.config.ts`）を置き、各パッケージが `typecheck` と `build` のスクリプトを持つ。
 - **QG-001 の範囲**: 現在の Biome の設定は、lint だけを有効にし、書式（フォーマット）の検査は行わない。検査の対象は、`packages/` とルートの `vitest.config.ts` に限る。`.github/scripts/` の既存の検証スクリプト（`validateMermaidMarkdown.mjs` など）は、それぞれのワークフロー（QG-005、QG-006）の対象であり、QG-001 の対象外とする。書式の検査は、実装が増えた段階で追加を検討する。
 - **QG-003 の範囲**: 単体・結合テストは `packages/*/test/**/*.test.ts` を、Node の環境で実行する。ブラウザ固有の API（IndexedDB、EventSource）およびダミー親リポジトリによるサブモジュール統合は、`e2e.yml`（Google Chrome / Playwright）で自動検証する（[CSU-TEST-001](../test/CSU-TEST-001_テスト計画・結果報告書.md)）。
 - **`package-lock.json`**: プロジェクトルートの `package-lock.json` を Git で追跡し、CI は `npm ci` および `setup-node` の npm キャッシュを使用する（`ci-typescript.yml`、`e2e.yml`）。ローカルに Node がない環境でロックファイルを再生成する必要がある場合は、CI の `--before` 設定と同等の 3 日猶予ルール（§4.6）に従う。
@@ -122,7 +122,7 @@ CI は、`main` と `develop` への `push` と `pull_request` で実行する�
 ## 7. 関連文書
 
 - **構築・統合手順**: [TypeScript プロジェクト環境構築手順書](./typescript_setup.md)、[依存管理](./dependency_management.md)、[サブモジュール統合手順書](../how-to/submodule_integration.md)
-- **設計書・ADR**: [BD](../design/CSU-BD-001_基本設計書.md)、[DD](../design/CSU-DD-001_詳細設計書.md)、[DS](../design/CSU-DS-001_データ構造仕様書.md)、[IF](../design/CSU-IF-001_IF仕様書.md)、[ADR-008](../adr/ADR-008_サブモジュールとしての消費方式.md)
+- **設計書・ADR**: [BD](../design/CSU-BD-001_基本設計書.md)、[DD](../design/CSU-DD-001_詳細設計書.md)、[DS](../design/CSU-DS-001_データ構造仕様書.md)、[IF](../design/CSU-IF-001_IF仕様書.md)、[ADR-008](../adr/ADR-008_サブモジュールとしての消費方式.md)、[ADR-009](../adr/ADR-009_GitHubPackages配布への移行.md)
 - **運用・テスト**: [CSU-TEST-001 テスト計画・結果報告書](../test/CSU-TEST-001_テスト計画・結果報告書.md)
 
 ## 8. 作成完了チェック
@@ -153,3 +153,4 @@ CI は、`main` と `develop` への `push` と `pull_request` で実行する�
 | Rev.1.10 | 2026-11-28 | xzyozi | #8 対応として §4.5 に認証トークンの注入方針（`authToken` / `authenticate`）と監査ログの秘密情報非出力を追記。 |
 | Rev.1.11 | 2026-11-29 | xzyozi | OP-12 対応として、パッケージ間の依存方向・Zero-Dependency・`node:*` 禁止を機械検証する `npm run check:deps`（`.github/scripts/check_dependencies.mjs`）を §4.2・§4.4（QG-001）・§5 に追記。 |
 | Rev.1.12 | 2026-11-30 | xzyozi | v0.2.0 レビュー指摘の反映として、§4.2 の `check:deps` の検査範囲に `relay` の `node:*` 禁止、宣言済みで未使用の依存の検出、非リテラル動的 import の許可リスト方式を追記。CI では `check:deps` を `--if-present` なしで必須実行する。 |
+| Rev.1.13 | 2026-12-29 | xzyozi | PR #58（ADR-009）追従として、§1・§2・§4.3・§4.4・§7 を 6 パッケージ（`storage-opfs` 追加）・`@xzyozi/csu-*` スコープ・GitHub Packages 配布（`publish-packages.yml`）・`"^<version>"` 内部依存へ更新。 |
