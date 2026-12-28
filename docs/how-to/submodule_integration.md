@@ -4,23 +4,26 @@ document_type: "operation_procedure"
 document_role: "procedure"
 ssot_scope: "operation"
 status: "approved"
-version: "1.4"
+version: "1.5"
 created_at: "2026-11-28"
-updated_at: "2026-11-30"
+updated_at: "2026-12-29"
 author: "xzyozi"
 owner: "xzyozi"
-purpose: "親プロジェクトが control-sync-ui を Git サブモジュールとして取り込み、ビルド・参照・初期化および Port 差し替えを行う手順を定義するため"
+purpose: "親プロジェクトが control-sync-ui を GitHub Packages または Git サブモジュールとして取り込み、初期化および Port 差し替えを行う手順を定義するため"
 related_documents:
   - "ドキュメントガバナンス（相対パス: ../README.md）"
   - "最小要件定義書（相対パス: ../features/CSU-REQ-001_最小要件定義書.md）"
   - "CSU-BD-001 基本設計書（相対パス: ../design/CSU-BD-001_基本設計書.md）"
   - "CSU-ENV-001 環境・開発基盤仕様書（相対パス: ../setup/CSU-ENV-001_環境・開発基盤仕様書.md）"
   - "ADR-008 サブモジュールとしての消費方式（相対パス: ../adr/ADR-008_サブモジュールとしての消費方式.md）"
+  - "ADR-009 GitHub Packages（npm レジストリ）による配布方式への移行（相対パス: ../adr/ADR-009_GitHubPackages配布への移行.md）"
 ---
 
 # サブモジュール統合手順書
 
 **親プロジェクトへの Git サブモジュール組み込み・ビルド・初期化・Port 差し替え手順**
+
+> **注（v0.3.0 以降 / [ADR-009](../adr/ADR-009_GitHubPackages配布への移行.md)）**: 標準の配布方式は **GitHub Packages（`@xzyozi/csu-*`）** へ移行しています。`@xzyozi:registry=https://npm.pkg.github.com` を設定したうえで `npm install @xzyozi/csu-core ...` で取り込めます（GitHub Packages は読み取りにも `read:packages` 認証が必要です）。本書の手順は Git サブモジュール併用時（および `Port` 差し替え・初期化コード例）の参照として利用してください。
 
 ---
 
@@ -29,6 +32,14 @@ related_documents:
 - **目的**: 親プロジェクト（Vite・Webpack・esbuild 等のバンドラ環境、および Node.js サーバー環境）が、`control-sync-ui` を Git サブモジュールとして取り込み、`dist/` 成果物を安定して消費できるようにする。
 - **対象**: サブモジュールの追加、ビルド、親プロジェクトの `package.json` 設定（npm workspaces 併用 / `file:` 依存）、初期化、`StoragePort` / `TransportPort` の差し替え。
 - **前提**: Node.js 20.x 以上（[CSU-ENV-001](../setup/CSU-ENV-001_環境・開発基盤仕様書.md) §4.1）、[ADR-008](../adr/ADR-008_サブモジュールとしての消費方式.md)（案 A: 親がサブモジュール内でビルドし `dist/` を参照）。
+
+### 1.1 適用判定チェックリスト（#57 / #52）
+
+導入前に次を確認してください：
+
+- [ ] **ブラウザ側に状態の正本を持つ**（オフライン追記・ローカル復元が必要）
+- [ ] **外部操作者による動的な送信制御（`lease` 排他ロック / `sendFilter`）が必要**
+- [ ] サーバー側 DB が正本の管理画面・CRUD アプリである場合、または複数端末の確定済みイベントを双方向 Pull / Rebase して共同編集したい場合は、本ライブラリの適用対象外です（[#52](https://github.com/xzyozi/control-sync-ui/issues/52) の検討経緯を参照）。
 
 ---
 
@@ -291,3 +302,4 @@ const subscribeSyncState = (listener: () => void) => {
 | Rev.1.2 | 2026-11-28 | xzyozi | §4.1・§4.2 に #8（`authToken`、`requireTenant`、`onValidatePushEvents`、`authenticate`）の組み込み例を追記。                                                                     |
 | Rev.1.3 | 2026-11-29 | xzyozi | §4.2 に `AsyncRelayCore` と `RelayStorePort` による外部ストア切り替え例を追記。                                                                                                  |
 | Rev.1.4 | 2026-11-30 | xzyozi | #10 対応として §4.3 に、React の `useSyncExternalStore` で `DomainStore`・`ControlStore` の購読 API を使う例と、`SyncEngine` の接続状態を `onStateChange` から購読する例を追加。 |
+| Rev.1.5 | 2026-12-29 | xzyozi | #57 および PR #58（ADR-009）追従。冒頭に GitHub Packages（`@xzyozi/csu-*`）標準配布の案内を追記し、§1.1 に適用判定チェックリスト（向く用途／向かない用途）を追加。 |

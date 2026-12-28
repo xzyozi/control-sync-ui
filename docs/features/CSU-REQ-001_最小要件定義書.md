@@ -5,9 +5,9 @@ document_number: "CSU-REQ-001"
 document_role: "requirement"
 ssot_scope: "requirements"
 status: "approved"
-version: "0.12"
+version: "0.13"
 created_at: "2026-11-25"
-updated_at: "2026-11-29"
+updated_at: "2026-12-29"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "状態同期基盤の最小核（v0.1 MVP）の目的、要求、受け入れ条件、対象外を定義するため"
@@ -144,14 +144,14 @@ v0.1 の対象外とする項目は、次の GitHub Issues で管理する。
 | [#2](https://github.com/xzyozi/control-sync-ui/issues/2)   | Control PolicyのStrategy化と多端末競合ルール         |
 | [#3](https://github.com/xzyozi/control-sync-ui/issues/3)   | 楽観的更新のリベース（Rebase）と競合フック           |
 | [#4](https://github.com/xzyozi/control-sync-ui/issues/4)   | Mailboxモード（TTL付き遅延コマンド実行）             |
-| [#5](https://github.com/xzyozi/control-sync-ui/issues/5)   | OPFSアダプターと PayloadCodec（圧縮・バイナリ化）    |
+| [#5](https://github.com/xzyozi/control-sync-ui/issues/5)   | OPFSアダプターと PayloadCodec（圧縮・バイナリ化）（**実装済み・Close**） |
 | [#6](https://github.com/xzyozi/control-sync-ui/issues/6)   | スナップショット生成とイベントログ圧縮（Compaction） |
 | [#7](https://github.com/xzyozi/control-sync-ui/issues/7)   | スキーマ進化とアップキャスター（Upcaster）           |
 | [#8](https://github.com/xzyozi/control-sync-ui/issues/8)   | 外部公開向け認可（AuthZ）とサーバー側不変条件検証（**実装済み・Close**） |
 | [#9](https://github.com/xzyozi/control-sync-ui/issues/9)   | 画面操作のデバウンスとプロジェクション（粒度変換）   |
-| [#10](https://github.com/xzyozi/control-sync-ui/issues/10) | 薄いUIフレームワークバインディングとCI検証           |
+| [#10](https://github.com/xzyozi/control-sync-ui/issues/10) | 薄いUIフレームワークバインディングとCI検証（**実装済み・Close**） |
 
-> 注: v0.1 以降の `develop` において [#8](https://github.com/xzyozi/control-sync-ui/issues/8)（AuthN/AuthZ・テナント物理分離・不変条件検証）が完了し、さらに外部永続化差し替えポート（`RelayStorePort` / `AsyncRelayCore`）も先行実装済みである。詳細は [BD](../design/CSU-BD-001_基本設計書.md)、[IF](../design/CSU-IF-001_IF仕様書.md)、[DD](../design/CSU-DD-001_詳細設計書.md) を正本とする。
+> 注: v0.1 以降の `develop` において [#5](https://github.com/xzyozi/control-sync-ui/issues/5)（`@xzyozi/csu-storage-opfs`・`PayloadCodec`）、[#8](https://github.com/xzyozi/control-sync-ui/issues/8)（AuthN/AuthZ・テナント物理分離・不変条件検証）、[#10](https://github.com/xzyozi/control-sync-ui/issues/10)（`DomainStore` / `ControlStore` の購読 API・サブモジュール統合 CI）が完了し、さらに外部永続化差し替えポート（`RelayStorePort` / `AsyncRelayCore`）と GitHub Packages 配布対応（[ADR-009](../adr/ADR-009_GitHubPackages配布への移行.md)）も導入済みである。詳細は [BD](../design/CSU-BD-001_基本設計書.md)、[IF](../design/CSU-IF-001_IF仕様書.md)、[DD](../design/CSU-DD-001_詳細設計書.md)、[ENV](../setup/CSU-ENV-001_環境・開発基盤仕様書.md) を正本とする。
 
 ## 6. 決定済み事項と未決事項
 
@@ -169,8 +169,9 @@ v0.1 の対象外とする項目は、次の GitHub Issues で管理する。
 | OP-06 | lease による操作権限者の変更でも `controlSeq` を発行する。発行するのは、操作権限者が実際に変わったとき（取得、解放、TTL 切れによる解放）だけで、lease heartbeat による更新では発行しない。TTL 切れの解放は、サーバーが期限の時点で行い、通知する。                                                           | FR-02。BD の D-01、IF/API仕様書 §4.5                              |
 | OP-07 | 制御状態は Room 単位で1つ持つ。オンラインかどうかは `targetId` ごとに判定する。制御状態の変更は Room 全体に適用し、変更の要求の `targetId` の端末がオフラインなら拒否する。同じ Room の他の端末がオフラインでも拒否せず、それらは再接続時の Pull で最新の状態を受け取る。                                    | FR-02、FR-05。BD の D-06、IF/API仕様書 §4.1、§4.6                 |
 | OP-08 | `TransportPort` の HTTP と SSE の実装は、別パッケージ `transport-http`（`fetch` と `EventSource` の実装）に置く。`core` には置かない。2026-11-28 に確定。                                                                                                                                                    | CN-01。BD の C-006、C-010                                         |
-| OP-11 | パッケージは、npm ワークスペース（`packages/*`）で構成する（`core`、`storage-indexeddb`、`transport-http`、`relay`、`demo` の5つ）。ルートに共通設定（Biome、`tsconfig.base.json`、Vitest）を置く。パッケージは、実装する時点で追加する。2026-11-28 に確定。パッケージ間の依存の方向の検査は、OP-12 で扱う。 | CN-01。ENV §4.4                                                   |
-| OP-12 | パッケージ間の依存方向、宣言済み依存の整合、および `@csu/core`・`@csu/relay` の Zero-Dependency / `node:*` 非依存制約は、依存方向検査スクリプト（`npm run check:deps`、CI の `ci-typescript.yml`）で機械的に検証する（`@csu/core` のブラウザ API 非依存は `tsconfig.base.json` による DOM 除外と QG-002 で検証）。2026-11-29 に確定。 | CN-01、CN-02。BD §2.2、ENV §4.2、§4.4、§5 |
+| OP-10 | FR-01 の受け入れ条件「実行環境によらず同じ状態になる」の検証範囲は、`@xzyozi/csu-core` の単体テスト（Node 環境）と、ブラウザ API 実装（IndexedDB・HTTP/SSE）を含む Chromium E2E（`e2e.yml`）の組み合わせで担保する。2026-12-29 に確定。 | FR-01。ENV §4.4（QG-003）、CSU-TEST-001 |
+| OP-11 | パッケージは、npm ワークスペース（`packages/*`）で構成する（`core`、`storage-indexeddb`、`storage-opfs`、`transport-http`、`relay`、`demo` の6つ）。公開スコープは `@xzyozi/csu-*`（`demo` は `private`）とし、GitHub Packages で配布する（ADR-009）。ルートに共通設定（Biome、`tsconfig.base.json`、Vitest）を置く。 | CN-01。ENV §4.3、§4.4、ADR-009 |
+| OP-12 | パッケージ間の依存方向、宣言済み依存の整合（未宣言 import と未使用依存）、非リテラル動的 import の許可リスト、および `@xzyozi/csu-core`・`@xzyozi/csu-relay` の Zero-Dependency / `node:*` 非依存制約（`storage-indexeddb`・`storage-opfs`・`transport-http` 含む）は、依存方向検査スクリプト（`npm run check:deps`、CI の `ci-typescript.yml`）で機械的に検証する（`@xzyozi/csu-core` のブラウザ API 非依存は `tsconfig.base.json` による DOM 除外と QG-002 で検証）。 | CN-01、CN-02。BD §2.2、ENV §4.2、§4.4、§5 |
 
 ### 6.2 未決事項
 
@@ -179,7 +180,6 @@ v0.1 の対象外とする項目は、次の GitHub Issues で管理する。
 | ID    | 未決事項                                                                                                                                                                                | 現在の扱い（暫定方針）                                                                                                               | 決める時期                                                              |
 | :---- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------- |
 | OP-09 | 同じ `targetId` と `roomId` で、複数のタブが同時に接続した場合の調停方式（presence と送信の重複をどう扱うか）。                                                                         | v0.1 の暫定方針として、1つの `targetId` につき1つのタブだけを前提とする（DS §3.2）。複数のタブの調停は、v0.1 では行わない。          | 複数タブの対応が必要になったとき。                                      |
-| OP-10 | FR-01 の受け入れ条件「実行環境によらず同じ状態になる」を、どの範囲の実行環境（メインスレッドと Node など）で検証するか。                                                                | `core` はブラウザ API に依存しないので、Node で検証できる前提とする（ENV §2）。ブラウザでの検証範囲は未定。                          | 実装の開始時（テスト計画の確定時）。                                    |
 
 ## 7. 改訂履歴
 
@@ -197,3 +197,4 @@ v0.1 の対象外とする項目は、次の GitHub Issues で管理する。
 | 0.10 | 2026-11-28 | OP-08（`TransportPort` の実装は別パッケージ `transport-http`）と OP-11（npm ワークスペースで構成）を確定し、6.1 へ追加。CN-01 に `transport-http` を追加。6.2 の OP-08、OP-11 は決定済みの表示にした。                                                                                                                                                                                                                 |
 | 0.11 | 2026-11-28 | レビュー指摘の反映。6.2 から決定済みの OP-08、OP-11 を削除し、6.1 を ID の昇順に並べ替え。OP-11 のうち、未解決だった「依存の方向の検査」を OP-12 として 6.2 に追加。                                                                                                                                                                                                                                                   |
 | 0.12 | 2026-11-29 | §5 に Issue #8 完了済み・`RelayStorePort` / `AsyncRelayCore` 先行導入の注記を追記。OP-12（パッケージ間依存方向の機械検査 `npm run check:deps`）を確定し、6.1 へ移動。 |
+| 0.13 | 2026-12-29 | #57 および PR #58（ADR-009）追従。§5 に #5・#10 完了反映、OP-10 を 6.1 へ移動、OP-11・OP-12 を 6 パッケージ（`storage-opfs` 追加）と `@xzyozi/csu-*` / GitHub Packages 表記・未使用依存検査へ更新。 |
