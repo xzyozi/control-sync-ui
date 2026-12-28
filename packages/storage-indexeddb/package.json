@@ -1,8 +1,16 @@
 {
-  "name": "@csu/storage-indexeddb",
-  "version": "0.2.1",
-  "private": true,
+  "name": "@xzyozi/csu-storage-indexeddb",
+  "version": "0.3.0",
   "description": "StoragePort の IndexedDB 実装（DS 準拠）",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xzyozi/control-sync-ui.git",
+    "directory": "packages/storage-indexeddb"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -23,6 +31,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@csu/core": "file:../core"
+    "@xzyozi/csu-core": "^0.3.0"
   }
 }

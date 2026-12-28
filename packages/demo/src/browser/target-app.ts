@@ -5,9 +5,9 @@ import {
   type StoragePort,
   type StoredEvent,
   SyncEngine,
-} from "@csu/core";
-import { IndexedDbStoragePort } from "@csu/storage-indexeddb";
-import { HttpTransport } from "@csu/transport-http";
+} from "@xzyozi/csu-core";
+import { IndexedDbStoragePort } from "@xzyozi/csu-storage-indexeddb";
+import { HttpTransport } from "@xzyozi/csu-transport-http";
 import {
   DEFAULT_DEMO_ROOM_ID,
   DEFAULT_DEMO_TARGET_ID,

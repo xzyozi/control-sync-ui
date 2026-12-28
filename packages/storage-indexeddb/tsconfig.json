@@ -5,7 +5,7 @@
     "declaration": false,
     "sourceMap": false,
     "paths": {
-      "@csu/core": ["../core/src/index.ts"]
+      "@xzyozi/csu-core": ["../core/src/index.ts"]
     }
   },
   "include": ["src", "test"]

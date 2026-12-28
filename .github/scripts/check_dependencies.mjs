@@ -6,28 +6,28 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const ALLOWED_INTERNAL_DEPS = new Map([
-  ["@csu/core", new Set()],
-  ["@csu/relay", new Set()],
-  ["@csu/storage-indexeddb", new Set(["@csu/core"])],
-  ["@csu/storage-opfs", new Set(["@csu/core"])],
-  ["@csu/transport-http", new Set(["@csu/core"])],
+  ["@xzyozi/csu-core", new Set()],
+  ["@xzyozi/csu-relay", new Set()],
+  ["@xzyozi/csu-storage-indexeddb", new Set(["@xzyozi/csu-core"])],
+  ["@xzyozi/csu-storage-opfs", new Set(["@xzyozi/csu-core"])],
+  ["@xzyozi/csu-transport-http", new Set(["@xzyozi/csu-core"])],
   [
-    "@csu/demo",
+    "@xzyozi/csu-demo",
     new Set([
-      "@csu/core",
-      "@csu/storage-indexeddb",
-      "@csu/transport-http",
-      "@csu/relay",
+      "@xzyozi/csu-core",
+      "@xzyozi/csu-storage-indexeddb",
+      "@xzyozi/csu-transport-http",
+      "@xzyozi/csu-relay",
     ]),
   ],
 ]);
 
 const FORBIDDEN_NODE_BUILTINS = new Set([
-  "@csu/core",
-  "@csu/relay",
-  "@csu/storage-indexeddb",
-  "@csu/storage-opfs",
-  "@csu/transport-http",
+  "@xzyozi/csu-core",
+  "@xzyozi/csu-relay",
+  "@xzyozi/csu-storage-indexeddb",
+  "@xzyozi/csu-storage-opfs",
+  "@xzyozi/csu-transport-http",
 ]);
 
 // 文字列リテラル以外の specifier を使う動的 import（`import(specifier)`）は

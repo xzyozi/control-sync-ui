@@ -6,7 +6,7 @@ import {
   type DomainEventInput,
   type Reducer,
   type StoredEvent,
-} from "@csu/core";
+} from "@xzyozi/csu-core";
 import { describe, expect, it } from "vitest";
 import {
   IndexedDbStoragePort,

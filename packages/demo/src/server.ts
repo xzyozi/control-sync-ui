@@ -10,7 +10,7 @@ import {
   type ServerResponseLike,
   roomKeyString,
   startRelayServer,
-} from "@csu/relay";
+} from "@xzyozi/csu-relay";
 import {
   DEFAULT_DEMO_ROOM_ID,
   DEMO_SCHEMA_VERSION,

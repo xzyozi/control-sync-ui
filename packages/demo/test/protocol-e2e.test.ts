@@ -4,15 +4,15 @@ import {
   type Scheduler,
   SyncEngine,
   type SyncState,
-} from "@csu/core";
+} from "@xzyozi/csu-core";
 import {
   RelayCore,
   type RelayOptions,
   type RelayServer,
   startRelayServer,
-} from "@csu/relay";
-import { IndexedDbStoragePort } from "@csu/storage-indexeddb";
-import { type AuthTokenProvider, HttpTransport } from "@csu/transport-http";
+} from "@xzyozi/csu-relay";
+import { IndexedDbStoragePort } from "@xzyozi/csu-storage-indexeddb";
+import { type AuthTokenProvider, HttpTransport } from "@xzyozi/csu-transport-http";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   FakeIndexedDbFactory,

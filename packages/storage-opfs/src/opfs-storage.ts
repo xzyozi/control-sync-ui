@@ -4,7 +4,7 @@ import {
   type EventPayload,
   type StoragePort,
   type StoredEvent,
-} from "@csu/core";
+} from "@xzyozi/csu-core";
 import {
   PayloadCodecMismatchError,
   StorageCorruptionError,
